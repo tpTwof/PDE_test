@@ -8,13 +8,14 @@ import {
   Clock3,
   CornerDownLeft,
   Files,
-  MessageSquarePlus,
+  PanelLeft,
   ReceiptText,
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
 import { useChat } from "./useChat";
-import { Mark } from "./ui";
+import History from "./History";
+import { Mark, Modal } from "./ui";
 import { Evidence, Mode, type Lookup } from "./Evidence";
 import { departments, statuses, type Part } from "./types";
 
@@ -69,7 +70,24 @@ export default function Chat({
   visible: boolean;
   trace: boolean;
 }) {
-  const { turns, send, busy, reset } = useChat();
+  const chat = useChat();
+  const { turns, send, busy, reset, history, active, change, load, notice } =
+    chat;
+  const [drawer, showDrawer] = useState(false);
+  const [collapsed, collapse] = useState(false);
+  async function select(id?: string) {
+    follow.current = true;
+    if (id) {
+      if (!(await load(id))) {
+        showDrawer(false);
+        return;
+      }
+    } else reset();
+    setDraft("");
+    showDrawer(false);
+    input.current?.focus();
+  }
+  const sidebar = <History {...{ history, active, change, busy, select }} />;
   const [draft, setDraft] = useState("");
   const [page, setPage] = useState(0);
   const [lookup, setLookup] = useState<Lookup>();
@@ -102,155 +120,196 @@ export default function Chat({
     void send(q);
   }
   return (
-    <main className={"chat " + (empty ? "empty" : "")} hidden={!visible}>
-      {!empty && (
+    <div className="desk" hidden={!visible}>
+      {!collapsed && <div className="rail">{sidebar}</div>}
+      {drawer && visible && (
+        <Modal title="会话列表" close={() => showDrawer(false)}>
+          {sidebar}
+        </Modal>
+      )}
+      <main className={"chat " + (empty ? "empty" : "")}>
         <div className="chat-actions">
           <button
-            onClick={() => {
-              reset();
-              setDraft("");
-              input.current?.focus();
-            }}
+            className="icon"
+            aria-label="切换会话列表"
+            title="切换会话列表"
+            onClick={() =>
+              window.matchMedia("(max-width: 800px)").matches
+                ? showDrawer(true)
+                : collapse(!collapsed)
+            }
           >
-            <MessageSquarePlus />
-            新对话
+            <PanelLeft />
           </button>
+          <strong>
+            {history.find((item) => item.id === active)?.title ?? "新对话"}
+          </strong>
         </div>
-      )}
-      {empty ? (
-        <div className="welcome">
-          <Mark />
-          <h1>今天想查什么？</h1>
-          <p>可以直接提问，也可以输入文件编号查找制度原文。</p>
-        </div>
-      ) : (
-        <div
-          className="log"
-          ref={log}
-          onScroll={(e) => {
-            const box = e.currentTarget;
-            follow.current =
-              box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-          }}
-        >
-          <div className="column">
-            {turns.map((t, i) => (
-              <article key={i}>
-                <div className="question">{t.question}</div>
-                <div className="assistant">
-                  <Mark />
-                  知识助手{" "}
-                  {t.latency !== undefined && (
-                    <small>首字 {t.latency} ms</small>
-                  )}
-                </div>
-                {t.error ? (
-                  <div role="alert">{t.error}</div>
-                ) : t.parts ? (
-                  t.parts.map((p) => (
-                    <Answer part={p} key={p.part} open={setLookup} />
-                  ))
-                ) : t.draft.length ? (
-                  t.draft.map((s, j) => (
-                    <div key={j} className="reply">
-                      {s}
-                    </div>
-                  ))
-                ) : (
-                  <span className="pending">正在检索授权资料…</span>
-                )}
-                {trace && t.parts && t.id && (
-                  <button
-                    className="trace"
-                    onClick={() => setLookup({ type: "trace", id: t.id! })}
-                  >
-                    <ChartNoAxesColumn />
-                    查看检索排名
-                  </button>
-                )}
-              </article>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="column compose-area">
-        {!busy && (clarify || attendance) && (
-          <div className="follow">
-            {["两江工厂版", "未标工厂的版本"].map((q) => (
-              <button key={q} onClick={() => submit(q)}>
-                {q}
-              </button>
-            ))}
-          </div>
-        )}
-        <form
-          className="composer"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit(draft);
-          }}
-        >
-          <textarea
-            ref={input}
-            aria-label="输入问题"
-            rows={1}
-            placeholder={empty ? "提问考勤、费用报销等制度问题…" : "继续提问…"}
-            maxLength={2000}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing &&
-                e.keyCode !== 229
-              ) {
-                e.preventDefault();
-                submit(draft);
-              }
-            }}
-          />
-          <div>
-            <small>{draft.length} / 2000</small>
-            <span />
-            <small className="hint">
-              <CornerDownLeft /> 发送 · Shift + Enter 换行
-            </small>
-            <button
-              aria-label="发送"
-              className="primary"
-              disabled={!draft.trim() || busy}
-            >
-              <ArrowUp />
+        {notice && (
+          <div role="alert">
+            {notice}
+            <button disabled={busy} onClick={() => void load()}>
+              刷新列表
             </button>
           </div>
-        </form>
-        {empty && (
-          <section className="samples">
+        )}
+        {empty ? (
+          <div className="column welcome">
+            <svg
+              className="vehicle"
+              viewBox="0 0 300 90"
+              fill="none"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                strokeWidth="2.6"
+                d="M10 60L17 43L63 36Q101 13 145 14Q182 13 226 41Q270 45 283 58L289 73H263M211 74H92M40 73L12 70L10 60H25M93 39L206 41L181 28M147 21L154 40M244 50L277 57M99 66L196 60"
+              />
+              <path d="M18 50H37L30 55H12M160 48H170M111 48H121M9 85H291" />
+              {[66, 237].map((cx) => (
+                <g key={cx}>
+                  <circle cx={cx} cy="65" r="19" strokeWidth="3" />
+                  <circle cx={cx} cy="65" r="10" />
+                </g>
+              ))}
+            </svg>
+            <h1>今天想了解哪项制度？</h1>
+            <p>查询考勤、费用报销，或输入文件编号查找原文。</p>
+          </div>
+        ) : (
+          <div
+            className="log"
+            ref={log}
+            onScroll={(e) => {
+              const box = e.currentTarget;
+              follow.current =
+                box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+            }}
+          >
+            <div className="column">
+              {turns.map((t, i) => (
+                <article key={i}>
+                  <div className="question">{t.question}</div>
+                  <div className="assistant">
+                    <Mark />
+                    知识助手{" "}
+                    {t.latency !== undefined && (
+                      <small>首字 {t.latency} ms</small>
+                    )}
+                  </div>
+                  {t.error ? (
+                    <div role="alert">{t.error}</div>
+                  ) : t.parts ? (
+                    t.parts.map((p) => (
+                      <Answer part={p} key={p.part} open={setLookup} />
+                    ))
+                  ) : t.draft.length ? (
+                    t.draft.map((s, j) => (
+                      <div key={j} className="reply">
+                        {s}
+                      </div>
+                    ))
+                  ) : (
+                    <span className="pending">正在检索授权资料…</span>
+                  )}
+                  {trace && t.parts && t.id && (
+                    <button
+                      className="trace"
+                      onClick={() => setLookup({ type: "trace", id: t.id! })}
+                    >
+                      <ChartNoAxesColumn />
+                      查看检索排名
+                    </button>
+                  )}
+                </article>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="column compose-area">
+          {!busy && (clarify || attendance) && (
+            <div className="follow">
+              {["两江工厂版", "未标工厂的版本"].map((q) => (
+                <button key={q} onClick={() => submit(q)}>
+                  {q}
+                </button>
+              ))}
+            </div>
+          )}
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit(draft);
+            }}
+          >
+            <textarea
+              ref={input}
+              aria-label="输入问题"
+              rows={1}
+              placeholder={
+                empty ? "提问考勤、费用报销等制度问题…" : "继续提问…"
+              }
+              maxLength={2000}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing &&
+                  e.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  submit(draft);
+                }
+              }}
+            />
             <div>
-              <strong>试试这样问</strong>
-              <button onClick={() => setPage(1 - page)}>
-                <RefreshCw />
-                换一组
+              <small>{draft.length} / 2000</small>
+              <span />
+              <small className="hint">
+                <CornerDownLeft /> 发送 · Shift + Enter 换行
+              </small>
+              <button
+                aria-label="发送"
+                className="primary"
+                disabled={!draft.trim() || busy}
+              >
+                <ArrowUp />
               </button>
             </div>
-            {samples.slice(page * 3, page * 3 + 3).map(([Icon, q]) => (
-              <button key={q} onClick={() => submit(q)}>
-                <Icon />
-                <span>{q}</span>
-                <ArrowUpRight />
-              </button>
-            ))}
-          </section>
+          </form>
+          {empty && (
+            <section className="samples">
+              <div>
+                <strong>试试这样问</strong>
+                <button onClick={() => setPage(1 - page)}>
+                  <RefreshCw />
+                  换一组
+                </button>
+              </div>
+              {samples.slice(page * 3, page * 3 + 3).map(([Icon, q]) => (
+                <button key={q} onClick={() => submit(q)}>
+                  <Icon />
+                  <span>{q}</span>
+                  <ArrowUpRight />
+                </button>
+              ))}
+            </section>
+          )}
+        </div>
+        <footer>
+          <ShieldCheck />
+          回答仅基于你有权查看的资料，请以原文为准。
+        </footer>
+        {lookup && visible && (
+          <Evidence lookup={lookup} close={() => setLookup(undefined)} />
         )}
-      </div>
-      <footer>
-        <ShieldCheck />
-        回答仅基于你有权查看的资料，请以原文为准。
-      </footer>
-      {lookup && visible && (
-        <Evidence lookup={lookup} close={() => setLookup(undefined)} />
-      )}
-    </main>
+      </main>
+    </div>
   );
 }

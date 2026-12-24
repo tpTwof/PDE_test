@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ask, ApiError, message } from "./api";
+import { api, ask, ApiError, message } from "./api";
 import type { Part } from "./types";
 
 export type Turn = {
@@ -11,24 +11,83 @@ export type Turn = {
   error?: string;
 };
 
+export type Summary = { id: string; title: string; count: number };
+type SavedTurn = Required<Pick<Turn, "question" | "id" | "parts">>;
+
 export function useChat() {
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [busy, setBusy] = useState(false);
-  const conversation = useRef<string>(undefined);
+  const [busy, setBusy] = useState(true);
+  const [history, setHistory] = useState<Summary[]>([]);
+  const [active, setActive] = useState<string>();
+  const [notice, setNotice] = useState("");
   const pending = useRef<AbortController>(undefined);
-  useEffect(
-    () => () => {
+
+  useEffect(() => {
+    void load();
+    return () => {
       pending.current?.abort();
       pending.current = undefined;
-    },
-    [],
-  );
+    };
+  }, []);
+
+  async function load(id?: string) {
+    const ctrl = new AbortController();
+    pending.current = ctrl;
+    setBusy(true);
+    setNotice("");
+    try {
+      if (!id) {
+        const list = await api<Summary[]>(
+          "/conversations",
+          "GET",
+          undefined,
+          ctrl.signal,
+        );
+        setHistory(list);
+        id = list[0]?.id;
+      }
+      if (id) {
+        const saved = await api<SavedTurn[]>(
+          "/conversations/" + id,
+          "GET",
+          undefined,
+          ctrl.signal,
+        );
+        setTurns(saved.map((t) => ({ ...t, draft: [] })));
+        setActive(id);
+      } else reset();
+      return true;
+    } catch (e) {
+      if (!ctrl.signal.aborted) setNotice(message(e));
+      return false;
+    } finally {
+      if (pending.current === ctrl) {
+        pending.current = undefined;
+        setBusy(false);
+      }
+    }
+  }
+
   function reset() {
-    pending.current?.abort();
-    pending.current = undefined;
-    conversation.current = undefined;
-    setBusy(false);
+    setNotice("");
+    setActive(undefined);
     setTurns([]);
+  }
+
+  async function change(id: string, title?: string) {
+    await api(
+      "/conversations/" + id,
+      title === undefined ? "DELETE" : "PATCH",
+      title === undefined ? undefined : { title },
+    );
+    if (title === undefined) {
+      setHistory((items) => items.filter((item) => item.id !== id));
+      if (active === id) reset();
+    } else {
+      setHistory((items) =>
+        items.map((item) => (item.id === id ? { ...item, title } : item)),
+      );
+    }
   }
   async function send(text: string) {
     const question = text.trim();
@@ -46,7 +105,7 @@ export function useChat() {
       ]);
     }
     const draft: string[] = [];
-    let next = conversation.current;
+    let next = active;
     let latency: number | undefined;
     try {
       for await (const { event, data } of ask(question, next, ctrl.signal)) {
@@ -60,7 +119,19 @@ export function useChat() {
           draft[data.part - 1] = (draft[data.part - 1] || "") + data.text;
           update({ draft: [...draft], latency });
         } else if (event === "done") {
-          conversation.current = next;
+          const id = next!;
+          setActive(id);
+          setHistory((items) => {
+            const old = items.find((item) => item.id === id);
+            return [
+              {
+                id,
+                title: old?.title ?? Array.from(question).slice(0, 48).join(""),
+                count: (old?.count ?? 0) + 1,
+              },
+              ...items.filter((item) => item.id !== id),
+            ];
+          });
           update({
             parts: data.parts,
             draft: [],
@@ -84,5 +155,5 @@ export function useChat() {
       }
     }
   }
-  return { turns, busy, reset, send };
+  return { turns, busy, reset, send, history, active, load, change, notice };
 }

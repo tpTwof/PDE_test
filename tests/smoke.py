@@ -50,6 +50,15 @@ def verify(c):
         assert "出纳" in parts[0]["text"]
         url = "/api/v1/sources/" + parts[0]["sources"][0]["source_id"]
         assert finance.get(url).status_code == 200 and c.get(url).status_code == 404
+        history = "/api/v1/conversations"
+        detail = history + "/" + start["conversation_id"]
+        assert finance.get(detail).json()[0]["parts"] == parts
+        assert c.get(detail).status_code == 404
+        assert c.patch(detail, json={"title": "test"}).status_code == 404
+        assert c.delete(detail).status_code == 404
+        assert finance.patch(detail, json={"title": "  "}).status_code == 422
+        assert finance.patch(detail, json={"title": "台账"}).status_code == 204
+        assert finance.get(history).json()[0]["title"] == "台账"
         assert (
             c.post(
                 "/api/v1/chat/stream",
@@ -65,12 +74,15 @@ def verify(c):
         link = base + "/" + old["document_id"]
         policy = {"roles": [], "allow_generation": False, "allow_embedding": False}
         assert c.put(link + "/policy", json=policy).json()["state"] == "active"
+        assert finance.get(detail).status_code == 404
         assert finance.get(url).status_code == 404
         assert (
             finance.get("/api/v1/turns/" + start["turn_id"] + "/trace").status_code
             == 404
         )
         policy["roles"] = ["finance"]
+        assert finance.delete(detail).status_code == 204
+        assert finance.get(history).json() == []
         assert c.put(link + "/policy", json=policy).status_code == 200
         assert finance.get(url).status_code == 404
 

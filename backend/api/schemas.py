@@ -23,6 +23,10 @@ class Question(Input):
     conversation_id: str | None = None
 
 
+class Rename(Input):
+    title: str = Field(min_length=1, max_length=80)
+
+
 class Policy(Input):
     roles: list[Literal["employee", "finance", "hr"]]
     allow_embedding: StrictBool

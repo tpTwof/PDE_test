@@ -27,13 +27,59 @@ def trace(turn_id, s):
     return {"turn_id": turn_id, "parts": parts}
 
 
+def history(s):
+    return [
+        {"id": cid, "title": c["title"], "count": len(c["messages"])}
+        for cid, c in reversed(s["convs"].items())
+        if c["messages"]
+    ]
+
+
+def existing(cid, s):
+    c = s["convs"].get(cid)
+    require(c and c["messages"])
+    return c
+
+
+def sources(c):
+    for msg in c["messages"]:
+        for part in msg["parts"]:
+            yield from part["sources"]
+
+
+def detail(cid, s):
+    c = existing(cid, s)
+    require(all(authorized(src["chunk_id"], s) for src in sources(c)))
+    return c["messages"]
+
+
+def rename(cid, title, s):
+    require(0 < len(title.strip()) <= 80, 422)
+    existing(cid, s)["title"] = title.strip()
+
+
+def delete(cid, s):
+    c = existing(cid, s)
+    require(not c["busy"], 409)
+    for msg in c["messages"]:
+        s["turns"].pop(msg["id"], None)
+    for src in sources(c):
+        s["sources"].pop(src["source_id"], None)
+    del s["convs"][cid]
+
+
 def begin(question, conv, sid, s):
     q = question.strip()
     require(0 < len(q) <= 2000, 422)
 
     if conv is None:
         conv = uid()
-        s["convs"][conv] = {"busy": False, "prev": None}
+        s["convs"][conv] = {
+            "busy": False,
+            "prev": None,
+            "title": q[:48],
+            "messages": [],
+        }
     require(conv in s["convs"])
     c = s["convs"][conv]
     require(not c["busy"], 409)
@@ -73,6 +119,9 @@ def begin(question, conv, sid, s):
             s["sources"].update(sources)
             s["turns"][turn] = traces
             c["prev"] = prev
+            c["messages"].append({"id": turn, "question": q, "parts": parts})
+            # Keep completed conversations in order of last activity.
+            s["convs"][conv] = s["convs"].pop(conv)
             yield ("done", {"parts": parts})
         except AppError as e:
             yield ("error", error(e.status_code))
@@ -81,6 +130,8 @@ def begin(question, conv, sid, s):
             yield ("error", error(503))
         finally:
             c["busy"] = False
+            if not c["messages"]:
+                s["convs"].pop(conv, None)
             if s["turns"][turn] is None:
                 del s["turns"][turn]
 

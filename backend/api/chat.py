@@ -5,10 +5,30 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
 from backend.api.auth import Session
-from backend.api.schemas import Question
+from backend.api.schemas import Question, Rename
 from backend.services import chat as conversations
 
 api = APIRouter()
+
+
+@api.get("/conversations")
+async def history(s: Session):
+    return conversations.history(s)
+
+
+@api.get("/conversations/{cid}")
+async def detail(cid: str, s: Session):
+    return conversations.detail(cid, s)
+
+
+@api.patch("/conversations/{cid}", status_code=204)
+async def rename(cid: str, data: Rename, s: Session):
+    conversations.rename(cid, data.title, s)
+
+
+@api.delete("/conversations/{cid}", status_code=204)
+async def delete(cid: str, s: Session):
+    conversations.delete(cid, s)
 
 
 @api.get("/sources/{source_id}")

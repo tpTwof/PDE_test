@@ -355,13 +355,13 @@ footer svg,
   height: 100dvh;
   display: flex;
   flex-direction: column;
-  background: linear-gradient(#eff7fa, #fbfcfd 45%);
+  background: white;
 }
 .top {
   display: flex;
   align-items: center;
   background: white;
-  padding: 16px clamp(18px, 4vw, 90px);
+  padding: 13px 24px;
   gap: 20px;
   border-bottom: 1px solid var(--line);
 }
@@ -428,24 +428,129 @@ nav button.active {
   background: var(--light);
   color: var(--blue);
 }
+
+.desk {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.rail {
+  width: 274px;
+  flex-shrink: 0;
+  background: #f3f8f9;
+  border-right: 1px solid var(--line);
+  padding: 22px 15px 16px;
+}
+.history {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 14px;
+}
+.history .input {
+  height: 39px;
+  flex-shrink: 0;
+}
+.history h3 {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--dim);
+  margin: 14px 6px 0;
+}
+.history > small {
+  text-align: center;
+  font-size: 12px;
+}
+.threads {
+  overflow: auto;
+  flex: 1;
+}
+.threads > div {
+  display: flex;
+  align-items: center;
+  border-radius: 10px;
+  margin-bottom: 4px;
+  padding-right: 4px;
+}
+.threads .current {
+  background: #d9eeef;
+  color: var(--blue);
+}
+.threads button {
+  padding: 9px 6px;
+  color: var(--dim);
+}
+.threads button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  padding: 12px 9px;
+  color: inherit;
+  font-weight: 450;
+}
+.threads button span,
+.chat-actions strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.threads svg {
+  width: 15px;
+  height: 15px;
+}
+.threads .blank {
+  flex-direction: column;
+  gap: 10px;
+  color: var(--dim);
+  font-size: 13px;
+  margin-top: 34px;
+}
+.blank svg {
+  width: 24px;
+  height: 24px;
+}
+dialog .history {
+  height: min(62dvh, 540px);
+}
+.chat-actions {
+  display: flex;
+  align-items: center;
+  padding: 10px 16px;
+  gap: 8px;
+  min-height: 56px;
+  font-size: 14px;
+}
+.vehicle {
+  width: 180px;
+  height: auto;
+  color: var(--blue);
+}
+@media (max-width: 800px) {
+  .rail {
+    display: none;
+  }
+  .chat-actions {
+    padding: 5px 10px;
+    min-height: 46px;
+  }
+  .vehicle {
+    width: 128px;
+  }
+}
 .chat {
+  min-width: 0;
   display: flex;
   flex: 1;
   min-height: 0;
   flex-direction: column;
   overflow: auto;
 }
-.column,
-.chat-actions {
-  width: min(calc(100% - 40px), 810px);
+.column {
+  width: min(calc(100% - 48px), 756px);
   margin-inline: auto;
 }
-.chat-actions {
-  display: flex;
-  justify-content: flex-end;
-  padding: 14px 0 5px;
-}
-.chat-actions button,
 aside > button,
 .follow button {
   background: white;
@@ -455,12 +560,8 @@ aside > button,
 }
 .welcome {
   text-align: center;
-  margin: auto 16px 32px;
-  padding-top: 34px;
-}
-.welcome .mark {
-  width: 58px;
-  height: 50px;
+  margin: auto auto 30px;
+  padding-top: 16px;
 }
 .welcome h1 {
   font-size: clamp(27px, 2.4vw, 44px);
@@ -538,7 +639,9 @@ aside > button,
   color: #3f5b69;
   width: 100%;
   text-align: left;
-  padding: 13px 10px 13px 2px;
+  padding: 14px 8px;
+  border-top: 1px solid #e8eff1;
+  border-radius: 0;
   font-weight: 400;
 }
 .samples > button span {
@@ -974,17 +1077,12 @@ input[type="checkbox"] {
   nav button {
     flex: 1;
   }
-  .column,
-  .chat-actions {
+  .column {
     width: calc(100% - 30px);
   }
   .welcome {
     margin-bottom: 24px;
     padding-top: 26px;
-  }
-  .welcome .mark {
-    width: 43px;
-    height: 37px;
   }
   .welcome p {
     font-size: 14px;
