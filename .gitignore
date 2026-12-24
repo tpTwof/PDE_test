@@ -1,0 +1,14 @@
+.venv/
+.uv-cache/
+.ruff_cache/
+data/
+__pycache__/
+*.log
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.pem
+*.key
+比赛知识库/
+比赛知识库.zip
