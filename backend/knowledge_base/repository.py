@@ -51,6 +51,16 @@ def visible_documents(context: RequestContext) -> list[DocumentVersion]:
         ]
 
 
+def all_embeddable(context: RequestContext, version_ids: list[str]) -> bool:
+    if not version_ids:
+        return False
+    with database() as db:
+        docs = list(db.scalars(select(Version).where(Version.version_id.in_(version_ids))))
+        if len(docs) != len(set(version_ids)):
+            return False
+        return all(can_access(context, doc, "embed") for doc in docs)
+
+
 def verify_refs(context: RequestContext, refs: list[EvidenceRef], purpose: AccessPurpose) -> None:
     """Recheck a whole historical turn without reading or serializing its text."""
     if not refs:

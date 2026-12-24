@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,6 +18,12 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_timeout: float = 30
+    embedding_provider: Literal["local", "openai", "disabled"] = "local"
+    embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    embedding_api_key: SecretStr = SecretStr("")
+    embedding_base_url: str = ""
+    embedding_timeout: float = 30
+    hf_endpoint: str = ""
 
 
 settings = Settings()

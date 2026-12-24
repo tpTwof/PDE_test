@@ -19,13 +19,18 @@ def build_graph(saver: BaseCheckpointSaver) -> CompiledStateGraph:
         "analyze_intent",
         lambda s: (
             "retrieve_evidence"
-            if s["queries"][0].intent in ("lookup", "explain", "compare")
+            if any(q.intent in ("lookup", "explain", "compare") for q in s["queries"])
             else "evaluate_evidence"
         ),
     )
     graph.add_edge("retrieve_evidence", "evaluate_evidence")
     graph.add_conditional_edges(
-        "evaluate_evidence", lambda s: "finish" if s["parts"] else "generate_answer"
+        "evaluate_evidence",
+        lambda s: (
+            "generate_answer"
+            if any(d.outcome == "sufficient" for d in s["decisions"])
+            else "finish"
+        ),
     )
     graph.add_edge("generate_answer", "finish")
     graph.add_edge("finish", END)

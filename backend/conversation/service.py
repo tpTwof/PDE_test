@@ -17,6 +17,7 @@ from .schema import (
     CitationPreview,
     Conversation,
     ConversationPageResponse,
+    RetrievalTraceResponse,
     Turn,
     TurnPageResponse,
     TurnReservation,
@@ -139,6 +140,35 @@ class Conversations:
             recheck(context)
             authorize(context, row.conversation_id)
             return assemble(context, row, state["messages"][-2].text, result)
+
+    async def get_retrieval_trace(
+        self, context: RequestContext, turn_id: str
+    ) -> RetrievalTraceResponse:
+        row = repo.record(context.user.user_id, turn_id)
+        thread = authorize(context, row.conversation_id)
+        snapshot = await self.graph.aget_state(config(thread.thread_id, row.checkpoint_id))
+        state = snapshot.values
+        if state.get("turn_id") != turn_id:
+            raise Failure(503)
+        with database():
+            recheck(context)
+            authorize(context, row.conversation_id)
+            visible_docs = knowledge.list_visible_documents(context)
+            visible_kb_ids = {d.kb_id for d in visible_docs}
+            visible_version_ids = {d.version_id for d in visible_docs}
+        filtered_parts = []
+        for trace in state.get("traces", []):
+            filtered_parts.append(
+                trace.model_copy(
+                    update={
+                        "kb_ids": [kb for kb in trace.kb_ids if kb in visible_kb_ids],
+                        "hits": [h for h in trace.hits if h.version_id in visible_version_ids],
+                    }
+                )
+            )
+        if not filtered_parts:
+            raise Failure(503)
+        return RetrievalTraceResponse(turn_id=turn_id, parts=filtered_parts)
 
     async def list_turns(
         self, context: RequestContext, cid: str, limit: int, cursor: str | None

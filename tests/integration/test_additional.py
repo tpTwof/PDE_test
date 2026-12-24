@@ -54,13 +54,13 @@ def test_model_boundaries(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     assert not calls and part["status"] == "evidence_only"
     monkeypatch.setattr(settings, "allow_external_query", True)
     result = submit(client, q)
-    assert result["degraded"] == ["generation_disabled"] and calls == [IntentResult]
+    assert "generation_disabled" in result["degraded"] and calls == [IntentResult]
     vid = part["citations"][0]["version_id"]
     try:
         with database(write=True) as db:
             db.get(Version, vid).can_generate_externally = True
         result = submit(client, q)
-        assert calls[-1] is QuoteResult and result["degraded"] == ["generation_failed"]
+        assert calls[-1] is QuoteResult and "generation_failed" in result["degraded"]
         assert result["text"] == part["text"]
     finally:
         with database(write=True) as db:

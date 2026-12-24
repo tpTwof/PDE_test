@@ -40,9 +40,19 @@ async def run_graph(
         raise Failure(503)
     if result.turn_id != item.turn_id or result.parts != state["parts"]:
         raise Failure(503)
-    refs = state["decisions"][0].refs
-    if any(ref not in refs for part in result.parts for ref in part.refs):
-        raise Failure(503)
+    decision_refs = {d.part_no: d.refs for d in state["decisions"]}
+    for part in result.parts:
+        allowed = decision_refs.get(part.part_no, [])
+        if any(ref not in allowed for ref in part.refs):
+            raise Failure(503)
+    refs = []
+    seen = set()
+    for decision in state["decisions"]:
+        for ref in decision.refs:
+            key = (ref.evidence_id, ref.version_id, ref.revision)
+            if key not in seen:
+                seen.add(key)
+                refs.append(ref)
     return conversation.commit_turn(
         context, item, result, snapshot.config["configurable"]["checkpoint_id"], refs
     )

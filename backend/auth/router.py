@@ -49,6 +49,12 @@ def require_manage_users(context: Annotated[RequestContext, Depends(current)]) -
     return context
 
 
+def require_trace(context: Annotated[RequestContext, Depends(current)]) -> RequestContext:
+    if "trace" not in context.user.permissions:
+        raise Failure(403)
+    return context
+
+
 def _set_sid_cookie(response: Response, sid: str) -> None:
     response.set_cookie(
         "sid", sid, httponly=True, secure=settings.cookie_secure, samesite="lax", max_age=43200

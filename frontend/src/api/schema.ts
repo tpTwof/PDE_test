@@ -842,7 +842,7 @@ export interface components {
         /** @description 角色授予项，专员和知识管理员携带 scope_id */
         RoleAssignment: {
             /** @enum {string} */
-            role: "employee" | "department_specialist" | "knowledge_admin" | "system_admin";
+            role: "employee" | "department_specialist" | "knowledge_admin" | "system_admin" | "evaluator";
             scope_id?: string;
         };
         /** @description 开放申请的部门 */

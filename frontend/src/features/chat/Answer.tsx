@@ -4,6 +4,14 @@ import { getCitation, type Types } from "../../api/client";
 import { Dialog } from "../../components/Dialog";
 import { Mark } from "../../components/Mark";
 
+const DEGRADED_LABELS: Record<Types["AnswerPart"]["degraded"][number], string> = {
+  embedding_disabled: "未启用向量检索（已回退关键词）",
+  embedding_failed: "向量检索异常（已回退关键词）",
+  index_unavailable: "向量索引未就绪（已回退关键词）",
+  generation_disabled: "未启用模型生成（展示原文）",
+  generation_failed: "模型生成异常（展示原文）",
+};
+
 export function Answer({
   part,
   ask,
@@ -27,6 +35,11 @@ export function Answer({
       <Mark size={30} />
       <div>
         {part.status === "evidence_only" && <small>相关原文</small>}
+        {part.degraded.length > 0 && (
+          <small className="degraded">
+            {part.degraded.map((d) => DEGRADED_LABELS[d] ?? d).join(" · ")}
+          </small>
+        )}
         <div className="text">{part.text}</div>
         {active && part.choices && (
           <div className="choices">

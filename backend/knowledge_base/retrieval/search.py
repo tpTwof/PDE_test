@@ -4,7 +4,67 @@ from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 from rank_bm25 import BM25Plus
 
-from ..schema import DocumentVersion, Evidence
+from ..schema import DocumentVersion, Evidence, RetrievalHit
+
+
+def fuse_rankings(
+    keyword: list[RetrievalHit], vector: list[RetrievalHit], *, k: int = 60
+) -> list[RetrievalHit]:
+    """Reciprocal Rank Fusion over keyword and vector top-10 lists.
+
+    Score = sum(1 / (k + rank)) with 0 when absent. Ties break by evidence_id ascending.
+    """
+    merged: dict[str, dict] = {}
+    for hit in keyword[:10]:
+        if hit.keyword_rank is None:
+            continue
+        entry = merged.setdefault(
+            hit.evidence_id,
+            {
+                "evidence_id": hit.evidence_id,
+                "version_id": hit.version_id,
+                "keyword_rank": None,
+                "vector_rank": None,
+                "score": 0.0,
+            },
+        )
+        if entry["keyword_rank"] is None or hit.keyword_rank < entry["keyword_rank"]:
+            entry["keyword_rank"] = hit.keyword_rank
+    for hit in vector[:10]:
+        if hit.vector_rank is None:
+            continue
+        entry = merged.setdefault(
+            hit.evidence_id,
+            {
+                "evidence_id": hit.evidence_id,
+                "version_id": hit.version_id,
+                "keyword_rank": None,
+                "vector_rank": None,
+                "score": 0.0,
+            },
+        )
+        if entry["vector_rank"] is None or hit.vector_rank < entry["vector_rank"]:
+            entry["vector_rank"] = hit.vector_rank
+
+    for entry in merged.values():
+        score = 0.0
+        if entry["keyword_rank"] is not None:
+            score += 1.0 / (k + entry["keyword_rank"])
+        if entry["vector_rank"] is not None:
+            score += 1.0 / (k + entry["vector_rank"])
+        entry["score"] = score
+
+    ordered = sorted(merged.values(), key=lambda x: (-x["score"], x["evidence_id"]))
+    return [
+        RetrievalHit(
+            evidence_id=item["evidence_id"],
+            version_id=item["version_id"],
+            keyword_rank=item["keyword_rank"],
+            vector_rank=item["vector_rank"],
+            fused_rank=rank,
+        )
+        for rank, item in enumerate(ordered, 1)
+    ]
 
 
 def tokens(text: str) -> list[str]:

@@ -14,6 +14,7 @@ os.environ.update(
     ADMIN_PASSWORD="",
     ALLOW_EXTERNAL_QUERY="false",
     COOKIE_SECURE="false",
+    EMBEDDING_PROVIDER="disabled",
 )
 
 

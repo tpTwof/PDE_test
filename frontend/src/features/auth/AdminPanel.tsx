@@ -10,6 +10,7 @@ const ROLE_LABELS: Record<T["RoleAssignment"]["role"], string> = {
   department_specialist: "部门专员",
   knowledge_admin: "知识管理员",
   system_admin: "系统管理员",
+  evaluator: "评测人员",
 };
 
 export function formatRoles(
@@ -47,6 +48,7 @@ export default function AdminPanel({
   const [editSpecialist, setEditSpecialist] = useState(false);
   const [editKnowledgeKb, setEditKnowledgeKb] = useState("");
   const [editSysAdmin, setEditSysAdmin] = useState(false);
+  const [editEvaluator, setEditEvaluator] = useState(false);
   const [editStatus, setEditStatus] = useState<"active" | "disabled">("active");
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [reviewDepts, setReviewDepts] = useState<Record<string, string>>({});
@@ -96,6 +98,7 @@ export default function AdminPanel({
     const ka = u.roles.find((r) => r.role === "knowledge_admin");
     setEditKnowledgeKb(ka?.scope_id ?? "");
     setEditSysAdmin(u.roles.some((r) => r.role === "system_admin"));
+    setEditEvaluator(u.roles.some((r) => r.role === "evaluator"));
     setEditStatus(u.status);
     setError("");
   }
@@ -115,6 +118,9 @@ export default function AdminPanel({
       }
       if (editSysAdmin) {
         roles.push({ role: "system_admin" });
+      }
+      if (editEvaluator) {
+        roles.push({ role: "evaluator" });
       }
       const body: T["UpdateUserRequest"] = {
         roles,
@@ -282,6 +288,15 @@ export default function AdminPanel({
                     onChange={(e) => setEditSysAdmin(e.target.checked)}
                   />
                   系统管理员（成员、邀请与审核管理）
+                </label>
+
+                <label className="checkRow">
+                  <input
+                    type="checkbox"
+                    checked={editEvaluator}
+                    onChange={(e) => setEditEvaluator(e.target.checked)}
+                  />
+                  评测人员（查看本人检索诊断，不扩大阅读范围）
                 </label>
 
                 <label htmlFor="edit-status">账号状态</label>

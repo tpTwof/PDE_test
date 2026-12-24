@@ -39,8 +39,19 @@ export default function Chat({
   const [edit, setEdit] = useState<T["Conversation"]>(),
     [remove, setRemove] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [trace, setTrace] = useState<T["RetrievalTraceResponse"]>();
+  const [traceError, setTraceError] = useState("");
   const [saving, setSaving] = useState(false);
   const canManageUsers = user.permissions.includes("manage_users");
+  const canTrace = user.permissions.includes("trace");
+  async function openTrace(turnId: string) {
+    setTraceError("");
+    try {
+      setTrace(await api.getTrace(turnId));
+    } catch (e) {
+      setTraceError(e instanceof api.ApiError ? e.message : "无法读取检索诊断");
+    }
+  }
   const roleSummary = [
     user.department_name,
     formatRoles(
@@ -269,6 +280,17 @@ export default function Chat({
                         active={i === turns.length - 1 && !busy}
                       />
                     ))}
+                    {canTrace && (
+                      <div className="traceBar">
+                        <button
+                          type="button"
+                          className="traceBtn"
+                          onClick={() => void openTrace(t.turn_id)}
+                        >
+                          查看检索诊断
+                        </button>
+                      </div>
+                    )}
                   </article>
                 ))}
                 {pending && (
@@ -373,6 +395,49 @@ export default function Chat({
           onClose={() => setAdminOpen(false)}
           onSelfUpdated={onRefreshUser}
         />
+      )}
+      {trace && (
+        <Dialog title="检索诊断" close={() => setTrace(undefined)}>
+          {trace.parts.map((part) => (
+            <div key={part.part_no} style={{ marginBottom: 16 }}>
+              <p>
+                <strong>子问 #{part.part_no}</strong> · 意图：{part.intent} · 库：
+                {part.kb_ids.join(", ") || "无"} · 耗时：{part.elapsed_ms} ms
+              </p>
+              {part.hits.length ? (
+                <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr>
+                      <th align="left">证据 ID</th>
+                      <th align="right">关键词</th>
+                      <th align="right">向量</th>
+                      <th align="right">融合</th>
+                      <th align="center">引用</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {part.hits.map((h) => (
+                      <tr key={h.evidence_id}>
+                        <td>{h.evidence_id}</td>
+                        <td align="right">{h.keyword_rank ?? "-"}</td>
+                        <td align="right">{h.vector_rank ?? "-"}</td>
+                        <td align="right">{h.fused_rank ?? "-"}</td>
+                        <td align="center">{h.is_cited ? "✓" : ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <small>无检索命中记录</small>
+              )}
+            </div>
+          ))}
+        </Dialog>
+      )}
+      {traceError && (
+        <Dialog title="无法读取检索诊断" close={() => setTraceError("")}>
+          <p>{traceError}</p>
+        </Dialog>
       )}
     </main>
   );

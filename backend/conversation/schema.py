@@ -104,3 +104,8 @@ class TurnStartedEvent(Schema):
 class TurnCompletedEvent(Schema):
     turn_id: ID
     part_count: PositiveInt
+
+
+class RetrievalTraceResponse(Schema):
+    turn_id: ID
+    parts: list[AnswerPartTrace] = Field(min_length=1)

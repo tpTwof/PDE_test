@@ -5,7 +5,9 @@ from pydantic import Field, SecretStr, StringConstraints, model_validator
 
 from backend.core.schema import ID, Schema
 
-RoleName = Literal["employee", "department_specialist", "knowledge_admin", "system_admin"]
+RoleName = Literal[
+    "employee", "department_specialist", "knowledge_admin", "system_admin", "evaluator"
+]
 PermissionName = Literal["ask", "trace", "maintain", "operate", "manage_users"]
 AccountStatus = Literal["active", "disabled"]
 RegistrationStatus = Literal["pending", "approved", "rejected"]

@@ -78,7 +78,9 @@ class Evidence(DocumentFragment):
 class RetrievalHit(Schema):
     evidence_id: ID
     version_id: ID
-    keyword_rank: PositiveInt
+    keyword_rank: PositiveInt | None = None
+    vector_rank: PositiveInt | None = None
+    fused_rank: PositiveInt | None = None
     is_cited: bool = False
 
 

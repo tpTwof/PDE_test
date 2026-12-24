@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from backend.auth.router import require_ask
+from backend.auth.router import require_ask, require_trace
 from backend.auth.schema import RequestContext
 from backend.core.schema import ID
 
@@ -12,12 +12,14 @@ from .schema import (
     Conversation,
     ConversationPageResponse,
     RenameConversationRequest,
+    RetrievalTraceResponse,
     Turn,
     TurnPageResponse,
 )
 
 router = APIRouter()
 Context = Annotated[RequestContext, Depends(require_ask)]
+TraceContext = Annotated[RequestContext, Depends(require_trace)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Cursor = Annotated[str | None, Query(min_length=1, max_length=1024)]
 
@@ -25,6 +27,11 @@ Cursor = Annotated[str | None, Query(min_length=1, max_length=1024)]
 @router.get("/turns/{turn_id}", operation_id="getTurn", response_model_exclude_none=True)
 async def get_turn(request: Request, context: Context, turn_id: ID) -> Turn:
     return await request.app.state.conversations.get_turn(context, turn_id)
+
+
+@router.get("/turns/{turn_id}/trace", operation_id="getTrace", response_model_exclude_none=True)
+async def get_trace(request: Request, context: TraceContext, turn_id: ID) -> RetrievalTraceResponse:
+    return await request.app.state.conversations.get_retrieval_trace(context, turn_id)
 
 
 @router.get(

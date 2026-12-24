@@ -77,6 +77,8 @@ export const getCitation = (citation_id: string) =>
   );
 export const getTurn = (turn_id: string) =>
   read(api.GET("/turns/{turn_id}", { params: { path: { turn_id } } }));
+export const getTrace = (turn_id: string) =>
+  read(api.GET("/turns/{turn_id}/trace", { params: { path: { turn_id } } }));
 export const listConversations = (cursor?: string) =>
   read(api.GET("/conversations", { params: { query: { cursor } } }));
 export const listTurns = (conversation_id: string, cursor?: string) =>

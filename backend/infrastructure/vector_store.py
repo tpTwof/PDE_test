@@ -1,0 +1,174 @@
+import sqlite3
+from collections.abc import Sequence
+from pathlib import Path
+from threading import Lock
+
+import numpy as np
+
+from backend.core.config import settings
+
+_cache_lock = Lock()
+# Cache key: (db_path, version_id, model_name) -> (evidence_ids, normalized_float32_matrix)
+_version_cache: dict[tuple[str, str, str], tuple[list[str], np.ndarray]] = {}
+
+
+def _db_path() -> Path:
+    return settings.data_dir / "vectors.sqlite"
+
+
+def _connect() -> sqlite3.Connection:
+    path = _db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vector_versions (
+            version_id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            dim INTEGER NOT NULL,
+            fragment_count INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vector_entries (
+            evidence_id TEXT PRIMARY KEY,
+            version_id TEXT NOT NULL,
+            vector BLOB NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_vector_version ON vector_entries(version_id)")
+    return conn
+
+
+def _normalize(vec: Sequence[float]) -> np.ndarray:
+    arr = np.asarray(vec, dtype=np.float32)
+    norm = float(np.linalg.norm(arr))
+    if norm > 0:
+        arr = arr / norm
+    return arr
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _version_cache.clear()
+
+
+def indexed_versions(model_name: str) -> set[str]:
+    path = _db_path()
+    if not path.exists():
+        return set()
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT version_id FROM vector_versions WHERE model_name = ?",
+            (model_name,),
+        ).fetchall()
+        return {row[0] for row in rows}
+
+
+def has_all_versions(version_ids: Sequence[str], model_name: str) -> bool:
+    if not version_ids:
+        return False
+    required = set(version_ids)
+    return required <= indexed_versions(model_name)
+
+
+def upsert_version(
+    version_id: str,
+    model_name: str,
+    items: Sequence[tuple[str, Sequence[float]]],
+) -> int:
+    dim = len(items[0][1]) if items else 0
+    rows = [
+        (evidence_id, version_id, _normalize(vec).astype(np.float16).tobytes())
+        for evidence_id, vec in items
+    ]
+    with _connect() as conn:
+        conn.execute("DELETE FROM vector_entries WHERE version_id = ?", (version_id,))
+        conn.executemany(
+            "INSERT INTO vector_entries (evidence_id, version_id, vector) VALUES (?, ?, ?)",
+            rows,
+        )
+        conn.execute(
+            """
+            INSERT INTO vector_versions (version_id, model_name, dim, fragment_count)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(version_id) DO UPDATE SET
+                model_name = excluded.model_name,
+                dim = excluded.dim,
+                fragment_count = excluded.fragment_count
+            """,
+            (version_id, model_name, dim, len(rows)),
+        )
+        conn.commit()
+    db_key = str(_db_path().resolve())
+    with _cache_lock:
+        for key in list(_version_cache):
+            if key[0] == db_key and key[1] == version_id:
+                del _version_cache[key]
+    return len(rows)
+
+
+def _load_version(
+    conn: sqlite3.Connection, db_key: str, version_id: str, model_name: str
+) -> tuple[list[str], np.ndarray]:
+    cache_key = (db_key, version_id, model_name)
+    with _cache_lock:
+        cached = _version_cache.get(cache_key)
+        if cached is not None:
+            return cached
+    meta = conn.execute(
+        "SELECT dim FROM vector_versions WHERE version_id = ? AND model_name = ?",
+        (version_id, model_name),
+    ).fetchone()
+    if not meta or meta[0] <= 0:
+        empty = ([], np.empty((0, 0), dtype=np.float32))
+        with _cache_lock:
+            _version_cache[cache_key] = empty
+        return empty
+    dim = int(meta[0])
+    rows = conn.execute(
+        "SELECT evidence_id, vector FROM vector_entries WHERE version_id = ?",
+        (version_id,),
+    ).fetchall()
+    if not rows:
+        empty = ([], np.empty((0, dim), dtype=np.float32))
+        with _cache_lock:
+            _version_cache[cache_key] = empty
+        return empty
+    ids = [r[0] for r in rows]
+    mat = np.vstack([np.frombuffer(r[1], dtype=np.float16).astype(np.float32) for r in rows])
+    result = (ids, mat)
+    with _cache_lock:
+        _version_cache[cache_key] = result
+    return result
+
+
+def search(
+    query_vector: Sequence[float],
+    version_ids: Sequence[str],
+    model_name: str,
+    *,
+    top_k: int = 10,
+    allowed_evidence_ids: set[str] | None = None,
+) -> list[tuple[str, str, float]]:
+    if not version_ids or top_k <= 0 or not _db_path().exists():
+        return []
+    q = _normalize(query_vector)
+    db_key = str(_db_path().resolve())
+    scored: list[tuple[str, str, float]] = []
+    with _connect() as conn:
+        for vid in version_ids:
+            ids, mat = _load_version(conn, db_key, vid, model_name)
+            if not ids or mat.shape[1] != q.shape[0]:
+                continue
+            sims = mat @ q
+            for eid, score in zip(ids, sims.tolist(), strict=True):
+                if allowed_evidence_ids is not None and eid not in allowed_evidence_ids:
+                    continue
+                scored.append((eid, vid, float(score)))
+    scored.sort(key=lambda item: (-item[2], item[0]))
+    return scored[:top_k]

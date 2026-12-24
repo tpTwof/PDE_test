@@ -4038,7 +4038,8 @@
               "employee",
               "department_specialist",
               "knowledge_admin",
-              "system_admin"
+              "system_admin",
+              "evaluator"
             ]
           },
           "scope_id": {

@@ -770,3 +770,23 @@ dialog.wide {
   color: var(--muted);
   font-size: 14px;
 }
+
+.degraded {
+  display: block;
+  color: #8a6d3b;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.traceBar {
+  margin: 4px 0 8px 42px;
+}
+
+.traceBtn {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #d8d4cc);
+  background: transparent;
+  cursor: pointer;
+}

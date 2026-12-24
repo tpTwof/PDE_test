@@ -238,6 +238,8 @@ def _resolve_user(
             perms.add("maintain")
         elif r.role == "system_admin":
             perms.add("manage_users")
+        elif r.role == "evaluator":
+            perms.add("trace")
     dept = dept_map.get(account.department_id) if account.department_id else None
     return UserResponse(
         user_id=account.user_id,
@@ -613,6 +615,8 @@ def update_user(user_id: str, revision: int, body: UpdateUserRequest) -> AdminUs
                         raise Failure(422, "所选知识库不存在或未开放")
                 elif item.role == "system_admin" and item.scope_id is not None:
                     raise Failure(422, "系统管理员不应指定部门范围")
+                elif item.role == "evaluator" and item.scope_id is not None:
+                    raise Failure(422, "评测人员不应指定部门范围")
                 pair = (item.role, item.scope_id)
                 if pair not in seen:
                     seen.add(pair)

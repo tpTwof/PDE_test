@@ -103,7 +103,7 @@ def test_intent(client: TestClient, q: str, expected: str) -> None:
     _, part = ask(client, q)
     assert part["status"] == expected
     if expected == "evidence_only":
-        assert "3年" in part["text"] and part["degraded"] == ["generation_disabled"]
+        assert "3年" in part["text"] and "generation_disabled" in part["degraded"]
 
 
 def test_finance_and_revocation(client: TestClient) -> None:
