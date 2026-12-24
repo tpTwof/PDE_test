@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from backend import config
 from backend.config.paths import knowledge_dir
-from backend.infra.database import documents as repository
+from backend.document import crud as repository
 from backend.main import app
 
 

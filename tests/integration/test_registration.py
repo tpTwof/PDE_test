@@ -10,10 +10,10 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from backend import config
+from backend.auth import crud as accounts
+from backend.auth import service as auth
 from backend.config.paths import database_dir
-from backend.infra.database import accounts
 from backend.main import app
-from backend.services import auth
 
 REGISTER = "/api/v1/auth/register"
 LOGIN = "/api/v1/auth/login"

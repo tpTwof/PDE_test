@@ -5,24 +5,27 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import admin, auth, chat
-from backend.api.exceptions import failed
-from backend.api.middleware import guard
+from backend.agent import chat
+from backend.auth import router as auth
+from backend.common.errors import AppError
+from backend.common.exceptions import failed
+from backend.common.middleware import guard
 from backend.config import BASE, ROOT
-from backend.domain.errors import AppError
-from backend.infra.database import documents as repository
-from backend.services.rag import retrieval
+from backend.conversation import router as conversation
+from backend.document import crud as repository
+from backend.document import router as document
+from backend.rag import keywords
 
 
 @asynccontextmanager
 async def startup(app):
     repository.init()
-    retrieval.initialize()
+    keywords.initialize()
     yield
 
 
 app = FastAPI(lifespan=startup, openapi_url=None)
-for router in (auth.api, chat.api, admin.api):
+for router in (auth.api, conversation.api, chat.api, document.api):
     app.include_router(router, prefix=BASE)
 
 

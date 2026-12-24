@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
+from backend.agent import deepseek
 from backend.config.business import RRF_K
-from backend.infra.embedding import dashscope
-from backend.infra.llm import deepseek
-from backend.infra.vectorstore import chroma
-from backend.services.rag import retrieval
+from backend.rag import embedding as dashscope
+from backend.rag import vectorstore as chroma
+from backend.rag.online import retrieval
 
 
 class RetrievalTests(unittest.TestCase):

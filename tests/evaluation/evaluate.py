@@ -9,8 +9,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend import main
-from backend.domain import documents, query
-from backend.infra.database import documents as repository
+from backend.agent import query
+from backend.document import crud as repository
+from backend.rag.model import cid
 
 A = "RLZY-2026-0034"
 B = "RLZY-2026-0029"
@@ -151,7 +152,7 @@ def run(c):
                 for j, r in enumerate(repository.chunks[doc["document_id"]])
                 if r["location"] == f"表1第{i + 1}条数据"
             )
-            gold.append(documents.cid(doc, idx))
+            gold.append(cid(doc, idx))
             label = truth[no].split()[i]
             src = p["sources"][0] if p["sources"] else {}
             ok &= (

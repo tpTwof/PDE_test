@@ -12,8 +12,8 @@ from fastapi.testclient import TestClient
 
 from backend import main
 from backend.config.paths import knowledge_dir
-from backend.domain.documents import cid
-from backend.infra.database import documents as lib
+from backend.document import crud as lib
+from backend.rag.model import cid
 from tests.evaluation.evaluate import ask, login
 
 
@@ -119,7 +119,7 @@ def verify(c):
         for _ in range(2):
             assert c.delete(newlink).status_code == 204
         assert finance.get(source).status_code == 404
-        with patch("backend.infra.vectorstore.chroma.build", side_effect=TimeoutError):
+        with patch("backend.rag.vectorstore.build", side_effect=TimeoutError):
             job(c.post(rebuild, json={"department": "finance"}), "failed")
         assert ask(finance, "费用报销台账申请岗位？")[1][0]["status"] == "no_evidence"
     d = next(d for d in lib.docs.values() if d["document_no"] == "RLZY-2026-0034")
@@ -128,8 +128,8 @@ def verify(c):
         patch.dict(
             os.environ, KB_CLOUD="1", DEEPSEEK_API_KEY="fake", DASHSCOPE_API_KEY="fake"
         ),
-        patch("backend.infra.vectorstore.chroma.vector", side_effect=TimeoutError),
-        patch("backend.infra.llm.deepseek.generate", side_effect=TimeoutError),
+        patch("backend.rag.vectorstore.vector", side_effect=TimeoutError),
+        patch("backend.agent.deepseek.generate", side_effect=TimeoutError),
     ):
         p = ask(c, "两江考勤手册原始记录至少保存多久？")[1][0]
         assert p["status"] == "evidence_only" and p["reasons"] == [
@@ -139,7 +139,7 @@ def verify(c):
     hit = cid(d, 3)
     with (
         patch("backend.config.settings.embedding_enabled", return_value=True),
-        patch("backend.infra.vectorstore.chroma.vector", return_value=[hit]),
+        patch("backend.rag.vectorstore.vector", return_value=[hit]),
     ):
         start, parts, _ = ask(c, "两江考勤手册申请？")
         assert parts[0]["mode"] == "hybrid"

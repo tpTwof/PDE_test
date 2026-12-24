@@ -8,17 +8,22 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| [backend/api](backend/api) | 路由、请求校验、鉴权依赖、中间件、异常响应和 SSE 编码 |
-| [backend/services](backend/services) | 认证、会话、文档管理和索引发布 |
-| [backend/services/rag](backend/services/rag) | generation.py 组织回答，retrieval.py 检索，ranking.py 融合排名，evidence.py 选择和记录证据 |
-| [backend/domain](backend/domain) | 拆问与追问、文档、权限、脱敏和业务错误。部门和别名分别在 documents.py 和 query.py |
-| [backend/infra](backend/infra) | database 存 SQLite，parsers 解析 Word，embedding 调用百炼，vectorstore 访问 Chroma |
-| [backend/infra/llm](backend/infra/llm) | [DeepSeek 调用](backend/infra/llm/deepseek.py)和[提示词](backend/infra/llm/prompts.py) |
+| [backend/agent](backend/agent) | 智能问答。chat.py 接收提问并推送回答，service.py 串联拆问、检索、生成和会话保存，prompts.py 存放提示词 |
+| [backend/conversation](backend/conversation) | 会话历史、重命名、删除、查看引用和检索记录。会话保存在当前登录会话的内存中 |
+| [backend/auth](backend/auth) | 注册、登录、退出和身份校验。dependencies.py 提供登录和管理员权限检查 |
+| [backend/document](backend/document) | 文档上传、访问权限、下架、后台任务和 SQLite 存储 |
+| [backend/rag/offline](backend/rag/offline) | parser.py 解析 Word 和校验封面，splitter.py 按段落和表格行切分，indexing.py 构建并发布索引 |
+| [backend/rag/online](backend/rag/online) | retrieval.py 检索，ranking.py 合并排名，evidence.py 筛选证据并记录引用 |
+| [backend/rag](backend/rag) | 离线和在线共用的分词、向量化、向量存储和切片模型 |
+| [backend/common](backend/common) | 请求模型基类、错误响应、中间件、脱敏和 ID 生成 |
 | [backend/config](backend/config) | settings.py 读取环境变量，paths.py 定位文件，business.py 加载[检索与生成参数](config/retrieval.toml) |
 | [frontend/src](frontend/src) | main.tsx 挂载 App.tsx，features 按 auth、chat、admin 分组，api 封装请求与流事件，components 存放通用组件 |
 | [tests](tests) | unit 检查分层和接口契约，integration 验证注册与业务流程，evaluation 评测质量和延迟，e2e 验证桌面和移动端 |
 
-问答由 [API](backend/api/chat.py) 接收，经[会话流程](backend/services/chat.py)和[拆问规则](backend/domain/query.py)进入[回答生成](backend/services/rag/generation.py)。检索只使用有权读取的文档，支持本地关键词检索以及可选的向量检索。路由负责将回答事件编码为 SSE。
+改功能时先找业务目录。通常从 `router.py` 看接口，从 `model.py` 看参数，从 `service.py` 看业务处理，从 `crud.py` 看数据读写。流式问答的接口在 [agent/chat.py](backend/agent/chat.py)。
+
+- **修改文档切分**。从 [文档上传](backend/document/service.py) 跟到 [Word 解析](backend/rag/offline/parser.py) 和 [切分规则](backend/rag/offline/splitter.py)。管理员重建索引时再由 [索引发布](backend/rag/offline/indexing.py) 处理。
+- **修改问答**。从 [问答流程](backend/agent/service.py) 跟到 [拆问规则](backend/agent/query.py) 和 [回答生成](backend/agent/generation.py)。生成时只检索用户有权读取的文档，支持本地关键词检索以及可选的向量检索。回答完成后由 [会话存储](backend/conversation/crud.py) 保存。
 
 ### LangChain 问答流程
 

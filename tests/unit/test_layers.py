@@ -1,4 +1,4 @@
-"""Keep transport, use cases, pure rules and persistence independently changeable."""
+"""Check business module dependencies and the public API contract."""
 
 import ast
 import json
@@ -10,15 +10,29 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ArchitectureTests(unittest.TestCase):
     def test_import_direction(self):
+        shared = {"common", "config"}
         allowed = {
-            "api": {"api", "services", "domain", "config"},
-            "services": {"services", "domain", "infra", "config"},
-            "infra": {"infra", "domain", "config"},
-            "domain": {"domain"},
+            "agent": shared | {"agent", "auth", "conversation", "document", "rag"},
+            "conversation": shared | {"conversation", "auth", "document"},
+            "document": shared | {"document", "auth", "rag"},
+            "rag": shared | {"rag", "document"},
+            "auth": shared | {"auth"},
+            "common": shared,
             "config": {"config"},
         }
-        for layer, dependencies in allowed.items():
-            for path in (ROOT / "backend" / layer).rglob("*.py"):
+        http = {"chat", "router", "dependencies", "exceptions", "middleware"}
+        adapters = {
+            "crud",
+            "parser",
+            "splitter",
+            "vectorstore",
+            "embedding",
+            "deepseek",
+        }
+        for feature, dependencies in allowed.items():
+            folder = ROOT / "backend" / feature
+            self.assertTrue((folder / "__init__.py").is_file(), feature)
+            for path in folder.rglob("*.py"):
                 tree = ast.parse(path.read_text(encoding="utf8"))
                 for node in ast.walk(tree):
                     if isinstance(node, ast.ImportFrom):
@@ -33,9 +47,18 @@ class ArchitectureTests(unittest.TestCase):
                             self.assertNotEqual(package, "main")
                             if package == "backend":
                                 self.assertIn(sub.split(".")[0], dependencies)
-                            if layer != "api":
+                            if path.parent.name in {"online", "offline"}:
+                                other = (
+                                    "offline"
+                                    if path.parent.name == "online"
+                                    else "online"
+                                )
+                                self.assertFalse(
+                                    name.startswith("backend.rag." + other)
+                                )
+                            if path.stem not in http:
                                 self.assertNotIn(package, {"fastapi", "starlette"})
-                            if layer != "infra":
+                            if path.stem not in adapters:
                                 self.assertNotIn(
                                     package,
                                     {
