@@ -49,12 +49,18 @@ async def failed(req, exc):
     return JSONResponse(error(code), code)
 
 
-app.mount("/static", StaticFiles(directory=ROOT / "static", check_dir=False))
+FRONTEND = ROOT / "frontend" / "dist"
+app.mount("/static", StaticFiles(directory=FRONTEND / "static", check_dir=False))
 
 
 @app.get("/")
 async def home():
-    return FileResponse(ROOT / "static/index.html")
+    page = FRONTEND / "index.html"
+    if not page.is_file():
+        return JSONResponse(
+            {"message": "请进入 frontend 目录运行 npm ci 和 npm run build"}, 503
+        )
+    return FileResponse(page)
 
 
 @app.get("/openapi.json")

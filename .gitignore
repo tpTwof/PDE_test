@@ -1,4 +1,7 @@
 .venv/
+.npm-cache/
+frontend/node_modules/
+frontend/dist/
 .uv-cache/
 .ruff_cache/
 data/

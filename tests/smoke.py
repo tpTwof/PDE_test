@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -16,8 +17,13 @@ from tests.evaluate import ask, login
 
 
 def verify(c):
-    assert c.get("/").status_code == 200
-    assert c.get("/static/app.js").status_code == 200
+    page = c.get("/")
+    assert page.status_code == 200, page.text
+    assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)
+    assert any(path.endswith(".js") for path in assets)
+    assert any(path.endswith(".css") for path in assets)
+    for path in assets:
+        assert c.get(path).status_code == 200, path
     assert c.get("/api/v1/auth/me").status_code == 401
     assert (
         c.post(
