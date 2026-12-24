@@ -32,5 +32,4 @@ class Fragment(Base):
     chapter: Mapped[str | None]
     table_no: Mapped[int | None]
     row_no: Mapped[int | None]
-    stage: Mapped[str | None]
     __table_args__ = (Index("ix_fragment_location", "version_id", "table_no", "row_no"),)

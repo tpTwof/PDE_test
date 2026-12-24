@@ -31,9 +31,6 @@ def extract_constraints(text: str) -> QueryConstraints:
         row_no=extract(r"第\s*(\d+)\s*[行条]"),
         chapter=f"第 {chapter} 章" if chapter else None,
         factory=factory,
-        stage=extract(r"(申请|受理|审核|执行|验证|归档)")
-        if ("表" in text or field_name(text) or "环节" in text or len(text) <= 6)
-        else None,
     )
 
 
@@ -53,24 +50,13 @@ def classify(text: str) -> Intent:
     return "lookup"
 
 
-def field_name(text: str) -> str | None:
-    fields = []
-    for pattern, name in [
-        ("时限|多久|几天|多长|时间|期限", "时限"),
-        ("岗位|谁|负责人|何人", "责任岗位"),
-        ("输入|资料|材料", "输入"),
-        ("输出|产出", "输出"),
-    ]:
-        fields.extend((match.start(), name) for match in re.finditer(pattern, text))
-    return max(fields)[1] if fields else None
-
-
 def resolve_query(
     state: ChatState, ctx: RequestContext, catalog: list[KnowledgeBaseEntry]
 ) -> Subquery:
     text = state["messages"][-1].text.strip()
     prior = next(iter(state.get("confirmed_contexts", [])), None)
     current = extract_constraints(text.upper())
+    current.stage = knowledge.match_row_label(ctx, text, current.table_no, current.document_no)
     for base in catalog:
         for title in base.examples:
             if (
@@ -99,7 +85,14 @@ def resolve_query(
     )
     is_follow_up = (
         bool(current.model_dump(exclude_none=True))
-        or field_name(text)
+        or (
+            prior
+            and len(text) <= 20
+            and any(
+                header in text for header in knowledge.read_evidence(ctx, prior.refs[0])[1].cells
+            )
+        )
+        or re.search(r"谁|多久|几天|多少|呢[？?]?$", text)
         or re.match(r"^(那|这|它|其|上面|刚才|换成|改为|还有)", text)
     )
     if (
@@ -125,7 +118,7 @@ def resolve_query(
         not current.document_no
         and not explicit_topic
         and re.fullmatch(
-            r"(那|这|它|其|上面|刚才|换成|改为).{0,10}[呢吗？?。]?|.{0,6}工厂|时限呢[？?]?", text
+            r"(那|这|它|其|上面|刚才|换成|改为).{0,10}[呢吗？?。]?|.{0,6}工厂|.{1,6}呢[？?]?", text
         )
     ):
         intent = "unclear"

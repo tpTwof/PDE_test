@@ -11,7 +11,7 @@ from backend.core.config import settings
 @asynccontextmanager
 async def open_checkpointer(types: Iterable[type]) -> AsyncIterator[AsyncSqliteSaver]:
     serde = JsonPlusSerializer(allowed_msgpack_modules=[(t.__module__, t.__name__) for t in types])
-    async with aiosqlite.connect(settings.p1_data / "context.sqlite") as conn:
+    async with aiosqlite.connect(settings.data_dir / "context.sqlite") as conn:
         saver = AsyncSqliteSaver(conn, serde=serde)
         await saver.setup()
         yield saver

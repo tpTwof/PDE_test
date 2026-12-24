@@ -69,11 +69,15 @@ def validate_request(request: Request) -> None:
             and request.headers.get("content-type", "").split(";")[0] != "application/json"
         ):
             raise Failure(415)
-    allowed = (
-        {"cursor", "limit"}
-        if request.method == "GET" and request.url.path.endswith(("/conversations", "/turns"))
-        else set()
-    )
+    if request.method == "GET":
+        if request.url.path.endswith(("/conversations", "/turns", "/admin/users")):
+            allowed = {"cursor", "limit"}
+        elif request.url.path.endswith("/admin/registration-requests"):
+            allowed = {"cursor", "limit", "status"}
+        else:
+            allowed = set()
+    else:
+        allowed = set()
     if set(request.query_params) - allowed:
         raise Failure(422)
 

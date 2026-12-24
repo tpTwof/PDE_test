@@ -13,7 +13,7 @@ class Base(DeclarativeBase):
 
 
 engine = create_engine(
-    f"sqlite:///{settings.p1_data / 'business.sqlite'}", connect_args={"check_same_thread": False}
+    f"sqlite:///{settings.data_dir / 'business.sqlite'}", connect_args={"check_same_thread": False}
 )
 _current: ContextVar[Session | None] = ContextVar("transaction", default=None)
 

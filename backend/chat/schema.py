@@ -68,5 +68,9 @@ class IntentResult(Schema):
     kb_ids: list[ID]
 
 
+class ColumnResult(Schema):
+    column: str = Field(max_length=300)
+
+
 class QuoteResult(Schema):
     quote: str = Field(min_length=1, max_length=2000)

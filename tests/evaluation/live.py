@@ -9,9 +9,9 @@ from pathlib import Path
 
 def run() -> None:
     with tempfile.TemporaryDirectory() as folder:
-        os.environ["P1_DATA"] = folder
-        os.environ["P1_ALLOW_QUERY"] = "true"
-        shutil.copyfile("data/p1/business.sqlite", Path(folder) / "business.sqlite")
+        os.environ["DATA_DIR"] = folder
+        os.environ["ALLOW_EXTERNAL_QUERY"] = "true"
+        shutil.copyfile(Path("data") / "business.sqlite", Path(folder) / "business.sqlite")
         import json
 
         from fastapi.testclient import TestClient

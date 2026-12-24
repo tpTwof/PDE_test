@@ -20,4 +20,5 @@ knowledge/
 tests/outputs/
 
 .p1-venv/
+.venv-app/
 .pytest_cache/

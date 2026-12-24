@@ -8,6 +8,7 @@ import {
   LogOut,
   MessageSquare,
   PanelLeft,
+  Shield,
   Square,
   SquarePen,
   Wallet,
@@ -18,6 +19,7 @@ import {
 import * as api from "../../api/client";
 import { Mark, Brand } from "../../components/Mark";
 import { Dialog } from "../../components/Dialog";
+import AdminPanel, { formatRoles } from "../auth/AdminPanel";
 import { Answer } from "./Answer";
 import { useChat } from "./useChat";
 type T = api.Types;
@@ -25,16 +27,31 @@ type T = api.Types;
 export default function Chat({
   user,
   onLogout,
+  onRefreshUser,
 }: {
   user: T["UserResponse"];
   onLogout: () => void;
+  onRefreshUser: () => void;
 }) {
   const chat = useChat();
   const { pending, loading, cid, history, turns, ask, input, setInput } = chat;
   const [sidebar, setSidebar] = useState(() => window.innerWidth > 760);
   const [edit, setEdit] = useState<T["Conversation"]>(),
     [remove, setRemove] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const canManageUsers = user.permissions.includes("manage_users");
+  const roleSummary = [
+    user.department_name,
+    formatRoles(
+      user.roles,
+      user.department_id && user.department_name
+        ? { [user.department_id]: user.department_name }
+        : undefined,
+    ),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const area = useRef<HTMLTextAreaElement>(null),
     end = useRef<HTMLDivElement>(null);
   const busy = !!pending || loading;
@@ -171,15 +188,30 @@ export default function Chat({
             </nav>
             <footer>
               <b>{user.display_name.slice(0, 1)}</b>
-              {user.display_name}
-              <button
-                aria-label="退出登录"
-                title="退出登录"
-                disabled={busy}
-                onClick={() => api.logout().then(onLogout).catch(chat.fail)}
-              >
-                <LogOut />
-              </button>
+              <div className="userMeta">
+                <span>{user.display_name}</span>
+                <small title={roleSummary}>{roleSummary}</small>
+              </div>
+              <div className="footerActions">
+                {canManageUsers && (
+                  <button
+                    aria-label="成员管理"
+                    title="成员管理"
+                    disabled={busy}
+                    onClick={() => setAdminOpen(true)}
+                  >
+                    <Shield size={17} />
+                  </button>
+                )}
+                <button
+                  aria-label="退出登录"
+                  title="退出登录"
+                  disabled={busy}
+                  onClick={() => api.logout().then(onLogout).catch(chat.fail)}
+                >
+                  <LogOut size={17} />
+                </button>
+              </div>
             </footer>
           </aside>
         </>
@@ -334,6 +366,13 @@ export default function Chat({
             </form>
           )}
         </Dialog>
+      )}
+      {adminOpen && canManageUsers && (
+        <AdminPanel
+          currentUserId={user.user_id}
+          onClose={() => setAdminOpen(false)}
+          onSelfUpdated={onRefreshUser}
+        />
       )}
     </main>
   );

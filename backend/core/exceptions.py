@@ -13,11 +13,15 @@ ERRORS = {
 
 
 class Failure(Exception):
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, message: str | None = None) -> None:
         self.status = status
+        self.message = message
 
     def response(self, request_id: str) -> ErrorResponse:
-        code, message = ERRORS[self.status]
+        code, default_message = ERRORS[self.status]
         return ErrorResponse(
-            request_id=request_id, code=code, message=message, is_retryable=self.status >= 500
+            request_id=request_id,
+            code=code,
+            message=self.message or default_message,
+            is_retryable=self.status >= 500,
         )

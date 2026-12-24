@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 
 # Set a private database before importing application code.
 _temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-os.environ.update(P1_DATA=_temp.name, P1_ALLOW_QUERY="false", P1_SECURE="false")
+os.environ.update(
+    DATA_DIR=_temp.name,
+    DEMO_MODE="true",
+    ADMIN_PASSWORD="",
+    ALLOW_EXTERNAL_QUERY="false",
+    COOKIE_SECURE="false",
+)
 
 
 @pytest.fixture(scope="session")

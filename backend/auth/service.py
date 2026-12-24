@@ -3,7 +3,23 @@ from secrets import token_urlsafe
 from backend.core.exceptions import Failure
 
 from . import repository
-from .schema import LoginRequest, RequestContext, UserResponse
+from .schema import (
+    AdminUserItem,
+    AdminUserPageResponse,
+    CreateInvitationRequest,
+    DepartmentListResponse,
+    InvitationCreatedResponse,
+    LoginRequest,
+    RegisterRequest,
+    RegisterResponse,
+    RegistrationRequestItem,
+    RegistrationRequestPageResponse,
+    RegistrationStatus,
+    RequestContext,
+    ReviewRegistrationRequest,
+    UpdateUserRequest,
+    UserResponse,
+)
 
 
 def initialize_accounts() -> None:
@@ -17,13 +33,9 @@ def authenticate_session(sid: str) -> UserResponse:
 
 
 def login(body: LoginRequest) -> tuple[str, UserResponse]:
-    password_hash = repository.find_hash(body.username)
-    if not password_hash or not repository.passwords.verify(
-        body.password.get_secret_value(), password_hash
-    ):
-        raise Failure(401)
+    user_id = repository.authenticate_credentials(body.username, body.password.get_secret_value())
     sid = token_urlsafe(32)
-    repository.store_login(body.username, sid)
+    repository.store_login(user_id, sid)
     return sid, authenticate_session(sid)
 
 
@@ -34,3 +46,63 @@ def recheck(context: RequestContext) -> None:
 
 def logout(context: RequestContext) -> None:
     repository.remove_login(context.sid.get_secret_value())
+
+
+def list_open_departments() -> DepartmentListResponse:
+    return repository.list_open_departments()
+
+
+def register(body: RegisterRequest) -> tuple[str | None, RegisterResponse]:
+    if body.invitation_code:
+        sid, user = repository.register_with_invitation(
+            username=body.username,
+            display_name=body.display_name,
+            password=body.password.get_secret_value(),
+            invitation_code=body.invitation_code,
+        )
+        return sid, RegisterResponse(
+            status="active",
+            user=user,
+            message="注册成功，已自动登录",
+        )
+    assert body.department_id is not None
+    req = repository.create_registration_request(
+        username=body.username,
+        display_name=body.display_name,
+        password=body.password.get_secret_value(),
+        department_id=body.department_id,
+    )
+    return None, RegisterResponse(
+        status="pending",
+        registration_request_id=req.request_id,
+        requested_department_id=req.requested_department_id,
+        message="注册申请已提交，请等待系统管理员审核",
+    )
+
+
+def create_invitation(
+    context: RequestContext, body: CreateInvitationRequest
+) -> InvitationCreatedResponse:
+    return repository.create_invitation(context.user.user_id, body)
+
+
+def list_registration_requests(
+    context: RequestContext, limit: int, cursor: str | None, status: RegistrationStatus | None
+) -> RegistrationRequestPageResponse:
+    return repository.list_registration_requests(limit, cursor, status)
+
+
+def review_registration_request(
+    context: RequestContext, request_id: str, revision: int, body: ReviewRegistrationRequest
+) -> RegistrationRequestItem:
+    return repository.review_registration_request(context.user.user_id, request_id, revision, body)
+
+
+def list_users(context: RequestContext, limit: int, cursor: str | None) -> AdminUserPageResponse:
+    return repository.list_users(limit, cursor)
+
+
+def update_user(
+    context: RequestContext, user_id: str, revision: int, body: UpdateUserRequest
+) -> AdminUserItem:
+    return repository.update_user(user_id, revision, body)

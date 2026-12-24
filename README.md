@@ -2,6 +2,8 @@
 
 P1 已实现人事、财务两库单问题多轮问答。[实施方案](docs/design/P1实施方案.md) · [前端设计](docs/design/P1前端设计.md) · [验收记录](docs/reports/P1验收.md)
 
+[P1.2 多账号注册与授权](docs/design/P1.2多账号注册与授权.md) 已完成开发与本地回归测试，支持邀请码注册、管理员审核、部门成员与动态角色授权。
+
 ## 本地启动
 
 在根目录使用 PowerShell、uv、Python 3.12–3.14 和 Node.js 24。首次准备时保留原始的 `比赛知识库/人力资源部`、`比赛知识库/财务部` 两个目录及文件名。
@@ -13,17 +15,17 @@ P1 已实现人事、财务两库单问题多轮问答。[实施方案](docs/des
 .\scripts\dev.ps1
 ```
 
-访问 [知页](http://127.0.0.1:8060/)。首次启动为 `employee`、`hr`、`finance` 分别生成随机密码，保存在仅供本机开发使用的 `data/p1/accounts.txt`，请妥善保管。服务只监听本机，使用单个 Uvicorn 进程。帐号密码在数据库中使用 Argon2 哈希。使用 HTTPS 时设 `P1_SECURE=true`。
+访问 [知页](http://127.0.0.1:8060/)。首次启动为 `employee`、`hr`、`finance` 分别生成随机密码，保存在仅供本机开发使用的 `data/accounts.txt`，请妥善保管。服务只监听本机，使用单个 Uvicorn 进程。帐号密码在数据库中使用 Argon2 哈希。使用 HTTPS 时设 `COOKIE_SECURE=true`。
 
-业务库和 LangGraph 检查点分别使用 `data/p1/business.sqlite` 和 `data/p1/context.sqlite`。重复导入跳过相同版本，发现同版本内容变化会回滚。不要将旧数据库放进该目录。
+业务库和 LangGraph 检查点分别使用 `data/business.sqlite` 和 `data/context.sqlite`。重复导入跳过相同版本，发现同版本内容变化会回滚。不要将旧数据库放进该目录。
 
-默认只做本地精确定位和 BM25 检索。按字段回答表格问题，解释类问题优先返回可核对的原文。模型密钥不会自动启用外发。`P1_ALLOW_QUERY` 仅控制问题外发，每个文档版本另有独立的生成与向量化许可，初始均关闭。P1 不执行向量化。
+默认只做本地精确定位和 BM25 检索。按字段回答表格问题，解释类问题优先返回可核对的原文。模型密钥不会自动启用外发。`ALLOW_EXTERNAL_QUERY` 仅控制问题外发，每个文档版本另有独立的生成与向量化许可，初始均关闭。P1 不执行向量化。
 
 ## 开发与测试
 
 ```powershell
-.\.p1-venv\Scripts\python.exe -m pytest -q
-.\.p1-venv\Scripts\ruff.exe check backend scripts tests
+.\.venv-app\Scripts\python.exe -m pytest -q
+.\.venv-app\Scripts\ruff.exe check backend scripts tests
 npm.cmd --prefix frontend test
 npm.cmd --prefix frontend run generate
 npm.cmd --prefix frontend run build

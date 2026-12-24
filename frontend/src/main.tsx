@@ -14,7 +14,11 @@ function App() {
   }, []);
   if (user === undefined) return null;
   return user ? (
-    <Chat user={user} onLogout={() => setUser(null)} />
+    <Chat
+      user={user}
+      onLogout={() => setUser(null)}
+      onRefreshUser={() => getMe().then(setUser).catch(() => setUser(null))}
+    />
   ) : (
     <Login onLogin={setUser} />
   );

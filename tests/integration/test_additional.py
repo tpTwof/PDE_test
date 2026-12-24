@@ -3,8 +3,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.chat.nodes import answer, intent
-from backend.chat.schema import IntentResult, QuoteResult
+from backend.chat.nodes import answer, intent, table
+from backend.chat.schema import ColumnResult, IntentResult, QuoteResult
 from backend.core.database import database
 from backend.core.schema import new_id
 from backend.knowledge_base.model import Version
@@ -52,7 +52,7 @@ def test_model_boundaries(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(answer, "structured", simulate)
     part = submit(client, q)
     assert not calls and part["status"] == "evidence_only"
-    monkeypatch.setattr(settings, "p1_allow_query", True)
+    monkeypatch.setattr(settings, "allow_external_query", True)
     result = submit(client, q)
     assert result["degraded"] == ["generation_disabled"] and calls == [IntentResult]
     vid = part["citations"][0]["version_id"]
@@ -62,6 +62,40 @@ def test_model_boundaries(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
         result = submit(client, q)
         assert calls[-1] is QuoteResult and result["degraded"] == ["generation_failed"]
         assert result["text"] == part["text"]
+    finally:
+        with database(write=True) as db:
+            db.get(Version, vid).can_generate_externally = False
+
+
+def test_table_model_column_selection(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.core.config import settings
+
+    q = "RLZY-2026-0034 表 7 第 1 行的对接人"
+    chosen = "责任岗位"
+
+    async def fake_intent(schema: type, instruction: str, payload: str) -> IntentResult:
+        return IntentResult(intent="lookup", kb_ids=["hr"])
+
+    async def fake_column(schema: type, instruction: str, payload: str) -> ColumnResult:
+        assert schema is ColumnResult
+        return ColumnResult(column=chosen)
+
+    monkeypatch.setattr(intent, "structured", fake_intent)
+    monkeypatch.setattr(table, "structured", fake_column)
+    monkeypatch.setattr(settings, "allow_external_query", True)
+
+    offline = submit(client, q)
+    vid = offline["citations"][0]["version_id"]
+    try:
+        with database(write=True) as db:
+            db.get(Version, vid).can_generate_externally = True
+        answered = submit(client, q)
+        assert answered["status"] == "answered" and "绩效专员" in answered["text"]
+        chosen = "不存在的表头"
+        fallback = submit(client, q)
+        assert fallback["status"] == "evidence_only" and fallback["degraded"] == [
+            "generation_failed"
+        ]
     finally:
         with database(write=True) as db:
             db.get(Version, vid).can_generate_externally = False

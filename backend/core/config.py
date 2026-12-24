@@ -8,9 +8,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
-    p1_data: Path = ROOT / "data" / "p1"
-    p1_allow_query: bool = False
-    p1_secure: bool = False
+    data_dir: Path = ROOT / "data"
+    allow_external_query: bool = False
+    cookie_secure: bool = False
+    demo_mode: bool = True
+    admin_password: SecretStr = SecretStr("")
     deepseek_api_key: SecretStr = SecretStr("")
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com"
@@ -18,4 +20,4 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-settings.p1_data.mkdir(parents=True, exist_ok=True)
+settings.data_dir.mkdir(parents=True, exist_ok=True)

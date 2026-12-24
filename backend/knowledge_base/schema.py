@@ -34,6 +34,19 @@ class DocumentFragment(Schema):
     location: EvidenceLocation
     original: str = Field(min_length=1, max_length=50000)
 
+    @property
+    def cells(self) -> dict[str, str]:
+        """Only unambiguous rows can be projected onto a single column."""
+        if not self.location.table_no:
+            return {}
+        cells = {}
+        for line in self.original.splitlines():
+            key, sep, value = line.partition("：")
+            if not sep or not key or key in cells:
+                return {}
+            cells[key] = value
+        return cells
+
 
 class EvidenceRef(Schema):
     evidence_id: ID

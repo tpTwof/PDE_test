@@ -16,7 +16,7 @@ from backend.knowledge_base.schema import RetrievalResult
 from ..prompts.templates import QUOTE
 from ..schema import AnswerPartTrace, ConfirmedContext, EvidenceDecision, QuoteResult
 from ..state import ChatState
-from .intent import field_name
+from .table import explicit_column, infer_local_column, select_column
 
 
 def retrieve_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
@@ -82,44 +82,45 @@ async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) ->
     ref = state["decisions"][0].refs[0]
     _, evidence = knowledge.read_evidence(ctx, ref)
     q = state["queries"][0]
-    field = field_name(state["messages"][-1].text) or field_name(q.text)
     original = evidence.original
     part = DraftAnswerPart(status="evidence_only", text=original, mode=result.mode, refs=[ref])
-    if evidence.location.table_no and (
-        q.constraints.table_no or q.constraints.stage or q.constraints.row_no
-    ):
-        values = dict(line.split("：", 1) for line in original.splitlines() if "：" in line)
-        if field == "责任岗位" and "岗位" in values and "责任岗位" not in values:
-            field = "岗位"
-        if not field:
-            field = next(
-                (key for key in values if key in state["messages"][-1].text and key != "环节"), None
-            )
-        if field in values:
-            label = values.get("环节", "")
-            part.status = "answered"
-            part.text = (
-                f"{label}环节的{field}为{values[field]}。"
-                if label
-                else f"{field}为{values[field]}。"
-            )
-    elif not evidence.location.table_no:
+    cells = evidence.cells
+    if evidence.location.table_no and not cells:
+        return {"parts": [part]}
+    latest = state["messages"][-1].text
+    field = explicit_column(latest, cells)
+    if not field:
         try:
             recheck(ctx)
             knowledge.verify_access(ctx, [ref], "generate")
         except Failure as exc:
             if exc.status != 404:
                 raise
-            part.degraded = ["generation_disabled"]
+            if cells:
+                field = infer_local_column(latest, cells)
+                if not field and latest != q.text and not latest.endswith(("?", "？")):
+                    field = explicit_column(q.text, cells) or infer_local_column(q.text, cells)
+            if not field:
+                part.degraded = ["generation_disabled"]
         else:
             try:
-                reply = await structured(QuoteResult, QUOTE, f"问题：{q.text}\n证据：{original}")
-                if reply.quote.strip() and reply.quote == original:
-                    part.status, part.text = "answered", reply.quote
+                if cells:
+                    field = await select_column(q.text, cells)
+                    if not field:
+                        part.degraded = ["generation_failed"]
                 else:
-                    part.degraded = ["generation_failed"]
+                    reply = await structured(
+                        QuoteResult, QUOTE, f"问题：{q.text}\n证据：{original}"
+                    )
+                    if reply.quote == original:
+                        part.status = "answered"
+                    else:
+                        part.degraded = ["generation_failed"]
             except (ValueError, OutputParserException, OpenAIError, TimeoutError):
                 part.degraded = ["generation_failed"]
+    if field and cells.get(field):
+        part.status = "answered"
+        part.text = f"{field}为{cells[field]}。"
     return {"parts": [part]}
 
 

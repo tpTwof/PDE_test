@@ -27,8 +27,50 @@ async function read<T>(
 }
 export const login = (body: Types["LoginRequest"]) =>
   read(api.POST("/auth/login", { body }));
+export const register = (body: Types["RegisterRequest"]) =>
+  read(api.POST("/auth/register", { body }));
+export const listDepartments = () => read(api.GET("/departments"));
 export const getMe = () => read(api.GET("/auth/me"));
 export const logout = () => read(api.POST("/auth/logout"));
+export const createInvitation = (body: Types["CreateInvitationRequest"]) =>
+  read(api.POST("/admin/invitations", { body }));
+export const listRegistrationRequests = (
+  status?: "pending" | "approved" | "rejected",
+  cursor?: string,
+) =>
+  read(
+    api.GET("/admin/registration-requests", {
+      params: { query: { status, cursor, limit: 50 } },
+    }),
+  );
+export const reviewRegistrationRequest = (
+  request_id: string,
+  revision: number,
+  body: Types["ReviewRegistrationRequest"],
+) =>
+  read(
+    api.PATCH("/admin/registration-requests/{request_id}", {
+      params: { path: { request_id }, header: { "X-Revision": revision } },
+      body,
+    }),
+  );
+export const listUsers = (cursor?: string) =>
+  read(
+    api.GET("/admin/users", {
+      params: { query: { cursor, limit: 50 } },
+    }),
+  );
+export const updateUser = (
+  user_id: string,
+  revision: number,
+  body: Types["UpdateUserRequest"],
+) =>
+  read(
+    api.PATCH("/admin/users/{user_id}", {
+      params: { path: { user_id }, header: { "X-Revision": revision } },
+      body,
+    }),
+  );
 export const getCitation = (citation_id: string) =>
   read(
     api.GET("/citations/{citation_id}", { params: { path: { citation_id } } }),

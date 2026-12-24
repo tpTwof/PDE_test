@@ -433,6 +433,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 独立注册或提交申请 */
+        post: operations["register"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/departments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取开放申请的部门列表 */
+        get: operations["listDepartments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/invitations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 创建限时一次性邀请码 */
+        post: operations["createInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/registration-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查看注册申请 */
+        get: operations["listRegistrationRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/registration-requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** 批准或驳回注册申请 */
+        patch: operations["reviewRegistrationRequest"];
+        trace?: never;
+    };
+    "/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查看成员、部门、角色和状态 */
+        get: operations["listUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** 调整成员部门、角色或账号状态 */
+        patch: operations["updateUser"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -456,7 +575,13 @@ export interface components {
             user_id: string;
             display_name: string;
             group_ids: string[];
-            permissions: ("ask" | "trace" | "maintain" | "operate")[];
+            permissions: ("ask" | "trace" | "maintain" | "operate" | "manage_users")[];
+            username: string;
+            department_id?: string;
+            department_name?: string;
+            roles: components["schemas"]["RoleAssignment"][];
+            /** @enum {string} */
+            status: "active" | "disabled";
         };
         /** @description P1 起省略 conversation_id 新建会话，传入本人已有会话 ID 继续追问 */
         ChatRequest: {
@@ -713,6 +838,105 @@ export interface components {
         AuditEventPageResponse: {
             items: components["schemas"]["AuditEvent"][];
             next_cursor?: string;
+        };
+        /** @description 角色授予项，专员和知识管理员携带 scope_id */
+        RoleAssignment: {
+            /** @enum {string} */
+            role: "employee" | "department_specialist" | "knowledge_admin" | "system_admin";
+            scope_id?: string;
+        };
+        /** @description 开放申请的部门 */
+        Department: {
+            department_id: string;
+            name: string;
+        };
+        DepartmentListResponse: {
+            items: components["schemas"]["Department"][];
+        };
+        /** @description 独立注册请求，邀请码与申请部门二选一 */
+        RegisterRequest: {
+            username: string;
+            display_name: string;
+            /** Format: password */
+            password: string;
+            invitation_code?: string;
+            department_id?: string;
+        };
+        RegisterResponse: {
+            /** @enum {string} */
+            status: "active" | "pending";
+            user?: components["schemas"]["UserResponse"];
+            registration_request_id?: string;
+            requested_department_id?: string;
+            message: string;
+        };
+        CreateInvitationRequest: {
+            department_id: string;
+            /** @default 72 */
+            expires_in_hours: number;
+        };
+        InvitationCreatedResponse: {
+            invitation_id: string;
+            code: string;
+            department_id: string;
+            department_name: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        RegistrationRequestItem: {
+            request_id: string;
+            username: string;
+            display_name: string;
+            requested_department_id: string;
+            requested_department_name: string;
+            approved_department_id?: string;
+            /** @enum {string} */
+            status: "pending" | "approved" | "rejected";
+            revision: number;
+            review_note?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            reviewed_at?: string;
+        };
+        RegistrationRequestPageResponse: {
+            items: components["schemas"]["RegistrationRequestItem"][];
+            next_cursor?: string;
+        };
+        ReviewRegistrationRequest: {
+            /** @enum {string} */
+            decision: "approved" | "rejected";
+            department_id?: string;
+            note?: string;
+        };
+        AdminUserItem: {
+            user_id: string;
+            username: string;
+            display_name: string;
+            department_id?: string;
+            department_name?: string;
+            roles: components["schemas"]["RoleAssignment"][];
+            /** @enum {string} */
+            status: "active" | "disabled";
+            is_demo: boolean;
+            revision: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AdminUserPageResponse: {
+            items: components["schemas"]["AdminUserItem"][];
+            next_cursor?: string;
+        };
+        UpdateUserRequest: {
+            department_id?: string;
+            clear_department?: boolean;
+            roles?: components["schemas"]["RoleAssignment"][];
+            /** @enum {string} */
+            status?: "active" | "disabled";
         };
     };
     responses: {
@@ -1761,6 +1985,237 @@ export interface operations {
                     "application/json": components["schemas"]["ReadinessResponse"];
                 };
             };
+            500: components["responses"]["E500"];
+            503: components["responses"]["E503"];
+        };
+    };
+    register: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description 注册成功或已提交审核 */
+            201: {
+                headers: {
+                    /** @description 本次 HTTP 请求标识 */
+                    "X-Request-ID"?: string;
+                    /** @description sid 会话 Cookie */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegisterResponse"];
+                };
+            };
+            403: components["responses"]["E403"];
+            409: components["responses"]["E409"];
+            415: components["responses"]["E415"];
+            422: components["responses"]["E422"];
+            500: components["responses"]["E500"];
+            503: components["responses"]["E503"];
+        };
+    };
+    listDepartments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 开放部门列表 */
+            200: {
+                headers: {
+                    /** @description 本次 HTTP 请求标识 */
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DepartmentListResponse"];
+                };
+            };
+            500: components["responses"]["E500"];
+            503: components["responses"]["E503"];
+        };
+    };
+    createInvitation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateInvitationRequest"];
+            };
+        };
+        responses: {
+            /** @description 邀请已创建 */
+            201: {
+                headers: {
+                    /** @description 本次 HTTP 请求标识 */
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvitationCreatedResponse"];
+                };
+            };
+            401: components["responses"]["E401"];
+            403: components["responses"]["E403"];
+            404: components["responses"]["E404"];
+            409: components["responses"]["E409"];
+            415: components["responses"]["E415"];
+            422: components["responses"]["E422"];
+            500: components["responses"]["E500"];
+            503: components["responses"]["E503"];
+        };
+    };
+    listRegistrationRequests: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+                status?: "pending" | "approved" | "rejected";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 注册申请列表 */
+            200: {
+                headers: {
+                    /** @description 本次 HTTP 请求标识 */
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationRequestPageResponse"];
+                };
+            };
+            401: components["responses"]["E401"];
+            403: components["responses"]["E403"];
+            422: components["responses"]["E422"];
+            500: components["responses"]["E500"];
+            503: components["responses"]["E503"];
+        };
+    };
+    reviewRegistrationRequest: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description 当前记录修订号 */
+                "X-Revision": number;
+            };
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRegistrationRequest"];
+            };
+        };
+        responses: {
+            /** @description 审核结果 */
+            200: {
+                headers: {
+                    /** @description 本次 HTTP 请求标识 */
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationRequestItem"];
+                };
+            };
+            401: components["responses"]["E401"];
+            403: components["responses"]["E403"];
+            404: components["responses"]["E404"];
+            409: components["responses"]["E409"];
+            415: components["responses"]["E415"];
+            422: components["responses"]["E422"];
+            500: components["responses"]["E500"];
+            503: components["responses"]["E503"];
+        };
+    };
+    listUsers: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成员列表 */
+            200: {
+                headers: {
+                    /** @description 本次 HTTP 请求标识 */
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserPageResponse"];
+                };
+            };
+            401: components["responses"]["E401"];
+            403: components["responses"]["E403"];
+            422: components["responses"]["E422"];
+            500: components["responses"]["E500"];
+            503: components["responses"]["E503"];
+        };
+    };
+    updateUser: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description 当前记录修订号 */
+                "X-Revision": number;
+            };
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的成员信息 */
+            200: {
+                headers: {
+                    /** @description 本次 HTTP 请求标识 */
+                    "X-Request-ID"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserItem"];
+                };
+            };
+            401: components["responses"]["E401"];
+            403: components["responses"]["E403"];
+            404: components["responses"]["E404"];
+            409: components["responses"]["E409"];
+            415: components["responses"]["E415"];
+            422: components["responses"]["E422"];
             500: components["responses"]["E500"];
             503: components["responses"]["E503"];
         };

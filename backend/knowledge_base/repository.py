@@ -24,9 +24,6 @@ def import_version(
         count = 0
         for count, fragment in enumerate(fragments, 1):
             loc = fragment.location
-            fields = dict(
-                line.split("：", 1) for line in fragment.original.splitlines() if "：" in line
-            )
             db.add(
                 Fragment(
                     **fragment.model_dump(),
@@ -35,7 +32,6 @@ def import_version(
                     chapter=loc.chapter,
                     table_no=loc.table_no,
                     row_no=loc.row_no,
-                    stage=fields.get("环节") if loc.table_no else None,
                 )
             )
         if not count:
@@ -96,9 +92,29 @@ def find_fragments(
         (Fragment.chapter, chapter),
         (Fragment.table_no, table_no),
         (Fragment.row_no, row_no),
-        (Fragment.stage, stage),
     ]:
         if value is not None:
             query = query.where(col == value)
     with database() as db:
-        return [Evidence.model_validate(x) for x in db.scalars(query)]
+        if stage:
+            query = query.where(
+                Fragment.table_no.is_not(None), Fragment.original.contains(stage, autoescape=True)
+            )
+        rows = [Evidence.model_validate(x) for x in db.scalars(query)]
+        return [r for r in rows if stage is None or stage in r.cells.values()]
+
+
+def matching_labels(ids: list[str], table_no: int | None, question: str) -> set[str]:
+    """Discover row selectors from authorized cells, before applying a row number."""
+    query = select(Fragment.original).where(
+        Fragment.version_id.in_(ids), Fragment.table_no.is_not(None)
+    )
+    if table_no:
+        query = query.where(Fragment.table_no == table_no)
+    with database() as db:
+        return {
+            value
+            for row in db.scalars(query)
+            for line in row.splitlines()
+            if len(value := line.partition("：")[2]) >= 2 and value.isalpha() and value in question
+        }
