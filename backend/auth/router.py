@@ -1,46 +1,47 @@
-from fastapi import APIRouter, Request, Response
+from typing import Annotated
 
-from backend.auth import service as auth
-from backend.auth.dependencies import Session, is_local
-from backend.auth.model import Login, Register
-from backend.config import BASE, secure
+from fastapi import APIRouter, Depends, Request, Response
 
-api = APIRouter()
+from backend.core.config import settings
+from backend.core.exceptions import Failure
+
+from . import service
+from .schema import LoginRequest, RequestContext, UserResponse
+
+router = APIRouter(prefix="/auth")
 
 
-def signed_in(res, sid, user):
-    res.set_cookie("sid", sid, path=BASE, httponly=True, secure=secure, samesite="lax")
+def current(request: Request) -> RequestContext:
+    sid = request.cookies.get("sid", "")
+    return RequestContext(
+        request_id=request.state.request_id,
+        user=service.authenticate_session(sid),
+        sid=sid,
+        can_send_query_externally=settings.p1_allow_query,
+    )
+
+
+def require_ask(context: Annotated[RequestContext, Depends(current)]) -> RequestContext:
+    if "ask" not in context.user.permissions:
+        raise Failure(403)
+    return context
+
+
+@router.post("/login", operation_id="login")
+def login(body: LoginRequest, response: Response) -> UserResponse:
+    sid, user = service.login(body)
+    response.set_cookie(
+        "sid", sid, httponly=True, secure=settings.p1_secure, samesite="lax", max_age=43200
+    )
     return user
 
 
-@api.post("/auth/register", status_code=201)
-async def register(data: Register, req: Request, res: Response):
-    auth.throttle(req.client.host if req.client else "unknown", "register")
-    sid, user = await auth.register(
-        data.username,
-        data.password,
-        data.invite_code,
-        req.cookies.get("sid"),
-        is_local(req),
-    )
-    return signed_in(res, sid, user)
+@router.get("/me", operation_id="getMe")
+def get_me(context: Annotated[RequestContext, Depends(current)]) -> UserResponse:
+    return context.user
 
 
-@api.post("/auth/login")
-async def login(data: Login, req: Request, res: Response):
-    auth.throttle(req.client.host if req.client else "unknown", "login")
-    sid, user = await auth.authenticate(
-        data.username, data.password, req.cookies.get("sid"), is_local(req)
-    )
-    return signed_in(res, sid, user)
-
-
-@api.get("/auth/me")
-async def me(s: Session):
-    return s["user"]
-
-
-@api.post("/auth/logout", status_code=204)
-async def logout(req: Request, res: Response):
-    auth.logout(req.cookies.get("sid"))
-    res.delete_cookie("sid", path=BASE)
+@router.post("/logout", status_code=204, operation_id="logout")
+def logout(response: Response, context: Annotated[RequestContext, Depends(current)]) -> None:
+    service.logout(context)
+    response.delete_cookie("sid")

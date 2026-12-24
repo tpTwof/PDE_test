@@ -1,0 +1,82 @@
+import logging
+from collections.abc import AsyncIterator
+from typing import Literal
+
+import anyio
+from langchain_core.messages import HumanMessage
+
+from backend.auth.schema import RequestContext
+from backend.conversation import service as conversation
+from backend.conversation.schema import (
+    AnswerPart,
+    ChatGraphResult,
+    Turn,
+    TurnCompletedEvent,
+    TurnReservation,
+    TurnStartedEvent,
+)
+from backend.core.exceptions import Failure
+from backend.core.schema import ErrorResponse, Schema
+
+from .state import ChatGraphInput
+
+
+class StreamEvent(Schema):
+    event: Literal["start", "part", "done", "error"]
+    data: TurnStartedEvent | AnswerPart | TurnCompletedEvent | ErrorResponse
+
+
+async def run_graph(
+    service: conversation.Conversations, context: RequestContext, item: TurnReservation
+) -> Turn:
+    payload = ChatGraphInput(turn_id=item.turn_id, messages=[HumanMessage(content=item.question)])
+    config = conversation.config(item.thread_id, item.checkpoint_id)
+    result = ChatGraphResult.model_validate(
+        await service.graph.ainvoke(payload, config, context=context)
+    )
+    snapshot = await service.graph.aget_state(conversation.config(item.thread_id))
+    state = snapshot.values
+    if snapshot.next or state.get("turn_id") != item.turn_id:
+        raise Failure(503)
+    if result.turn_id != item.turn_id or result.parts != state["parts"]:
+        raise Failure(503)
+    refs = state["decisions"][0].refs
+    if any(ref not in refs for part in result.parts for ref in part.refs):
+        raise Failure(503)
+    return conversation.commit_turn(
+        context, item, result, snapshot.config["configurable"]["checkpoint_id"], refs
+    )
+
+
+async def create_turn(
+    service: conversation.Conversations, context: RequestContext, item: TurnReservation | Turn
+) -> AsyncIterator[StreamEvent]:
+    pending = isinstance(item, TurnReservation)
+    try:
+        yield StreamEvent(
+            event="start",
+            data=TurnStartedEvent(
+                request_id=context.request_id,
+                conversation_id=item.conversation_id,
+                turn_id=item.turn_id,
+            ),
+        )
+        turn = (
+            await run_graph(service, context, item) if isinstance(item, TurnReservation) else item
+        )
+        pending = False
+        for part in turn.parts:
+            yield StreamEvent(event="part", data=part)
+        yield StreamEvent(
+            event="done", data=TurnCompletedEvent(turn_id=turn.turn_id, part_count=len(turn.parts))
+        )
+    except Exception as exc:  # noqa: BLE001 - SSE has already started, never expose internals.
+        logging.getLogger(__name__).warning(
+            "turn failed request_id=%s exception=%s", context.request_id, type(exc).__name__
+        )
+        error = exc if isinstance(exc, Failure) else Failure(503)
+        yield StreamEvent(event="error", data=error.response(context.request_id))
+    finally:
+        if pending:
+            with anyio.CancelScope(shield=True):
+                await service.cancel_turn(item)

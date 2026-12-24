@@ -1,0 +1,104 @@
+from collections.abc import Iterable
+
+from sqlalchemy import select
+
+from backend.auth.schema import RequestContext
+from backend.core.database import database
+from backend.core.exceptions import Failure
+
+from .model import Fragment, Version
+from .policy import can_access
+from .schema import AccessPurpose, DocumentFragment, DocumentVersion, Evidence, EvidenceRef
+
+
+def import_version(
+    doc: DocumentVersion, checksum: str, readers: list[str], fragments: Iterable[DocumentFragment]
+) -> int:
+    with database(write=True) as db:
+        existing = db.get(Version, doc.version_id)
+        if existing:
+            if existing.checksum != checksum:
+                raise ValueError(f"{doc.document_no} 同版本内容发生变化")
+            return 0
+        db.add(Version(**doc.model_dump(), readers=readers, checksum=checksum))
+        count = 0
+        for count, fragment in enumerate(fragments, 1):
+            loc = fragment.location
+            fields = dict(
+                line.split("：", 1) for line in fragment.original.splitlines() if "：" in line
+            )
+            db.add(
+                Fragment(
+                    **fragment.model_dump(),
+                    evidence_id=f"{doc.version_id}-{count}",
+                    version_id=doc.version_id,
+                    chapter=loc.chapter,
+                    table_no=loc.table_no,
+                    row_no=loc.row_no,
+                    stage=fields.get("环节") if loc.table_no else None,
+                )
+            )
+        if not count:
+            raise ValueError(doc.document_no)
+        return count
+
+
+def visible_documents(context: RequestContext) -> list[DocumentVersion]:
+    with database() as db:
+        versions = list(db.scalars(select(Version)))
+        if not versions:
+            raise Failure(503)
+        return [
+            DocumentVersion.model_validate(doc)
+            for doc in versions
+            if can_access(context, doc, "read")
+        ]
+
+
+def verify_refs(context: RequestContext, refs: list[EvidenceRef], purpose: AccessPurpose) -> None:
+    """Recheck a whole historical turn without reading or serializing its text."""
+    if not refs:
+        return
+    with database() as db:
+        ids = {ref.evidence_id for ref in refs}
+        query = (
+            select(Fragment.evidence_id, Version)
+            .join(Version, Fragment.version_id == Version.version_id)
+            .where(Fragment.evidence_id.in_(ids))
+        )
+        allowed = {
+            eid: (doc.version_id, doc.revision)
+            for eid, doc in db.execute(query)
+            if can_access(context, doc, purpose)
+        }
+        if any(allowed.get(ref.evidence_id) != (ref.version_id, ref.revision) for ref in refs):
+            raise Failure(404)
+
+
+def load_evidence(
+    context: RequestContext, ref: EvidenceRef, purpose: AccessPurpose = "read"
+) -> tuple[DocumentVersion, Evidence]:
+    with database() as db:
+        doc = db.get(Version, ref.version_id)
+        if not doc or doc.revision != ref.revision or not can_access(context, doc, purpose):
+            raise Failure(404)
+        row = db.get(Fragment, ref.evidence_id)
+        if not row or row.version_id != doc.version_id:
+            raise Failure(404)
+        return DocumentVersion.model_validate(doc), Evidence.model_validate(row)
+
+
+def find_fragments(
+    ids: list[str], chapter: str | None, table_no: int | None, row_no: int | None, stage: str | None
+) -> list[Evidence]:
+    query = select(Fragment).where(Fragment.version_id.in_(ids))
+    for col, value in [
+        (Fragment.chapter, chapter),
+        (Fragment.table_no, table_no),
+        (Fragment.row_no, row_no),
+        (Fragment.stage, stage),
+    ]:
+        if value is not None:
+            query = query.where(col == value)
+    with database() as db:
+        return [Evidence.model_validate(x) for x in db.scalars(query)]

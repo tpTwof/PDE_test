@@ -1,53 +1,113 @@
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from backend.agent import chat
 from backend.auth import router as auth
-from backend.common.errors import AppError
-from backend.common.exceptions import failed
-from backend.common.middleware import guard
-from backend.config import BASE, ROOT
+from backend.auth.service import initialize_accounts
+from backend.chat import router as chat
+from backend.chat import schema
+from backend.chat.graph import build_graph
 from backend.conversation import router as conversation
-from backend.document import crud as repository
-from backend.document import router as document
-from backend.rag import keywords
+from backend.conversation import schema as turns
+from backend.conversation.service import Conversations
+from backend.core.config import ROOT
+from backend.core.database import Base, engine
+from backend.core.exceptions import Failure
+from backend.core.schema import Schema, new_id
+from backend.infrastructure.checkpointer import open_checkpointer
+from backend.knowledge_base import schema as evidence
 
 
 @asynccontextmanager
-async def startup(app):
-    repository.init()
-    keywords.initialize()
-    yield
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    Base.metadata.create_all(engine)
+    initialize_accounts()
+    types = [
+        t
+        for module in (schema, turns, evidence)
+        for t in vars(module).values()
+        if isinstance(t, type) and issubclass(t, Schema)
+    ]
+    async with open_checkpointer(types) as saver:
+        app.state.conversations = Conversations(build_graph(saver))
+        await app.state.conversations.recover()
+        yield
 
 
-app = FastAPI(lifespan=startup, openapi_url=None)
-for router in (auth.api, conversation.api, chat.api, document.api):
-    app.include_router(router, prefix=BASE)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
-app.middleware("http")(guard)
-for exception in (AppError, HTTPException, RequestValidationError):
-    app.add_exception_handler(exception, failed)
+def error(request: Request, exc: Failure) -> JSONResponse:
+    return JSONResponse(
+        exc.response(request.state.request_id).model_dump(),
+        status_code=exc.status,
+        headers={"X-Request-ID": request.state.request_id},
+    )
 
 
-FRONTEND = ROOT / "frontend" / "dist"
-app.mount("/static", StaticFiles(directory=FRONTEND / "static", check_dir=False))
+app.add_exception_handler(Failure, error)
+app.add_exception_handler(RequestValidationError, lambda req, exc: error(req, Failure(422)))
+app.add_exception_handler(Exception, lambda req, exc: error(req, Failure(500)))
+app.add_exception_handler(404, lambda req, exc: error(req, Failure(404)))
 
 
-@app.get("/")
-async def home():
-    page = FRONTEND / "index.html"
-    if not page.is_file():
-        return JSONResponse(
-            {"message": "请进入 frontend 目录运行 npm ci 和 npm run build"}, 503
-        )
-    return FileResponse(page)
+def validate_request(request: Request) -> None:
+    if request.method not in ("GET", "HEAD"):
+        origin = request.headers.get("origin") or request.headers.get("referer", "").rstrip("/")
+        if origin != str(request.base_url).rstrip("/") and not (
+            not request.headers.get("origin") and origin.startswith(str(request.base_url))
+        ):
+            raise Failure(403)
+        if (
+            request.headers.get("content-length", "0") != "0"
+            and request.headers.get("content-type", "").split(";")[0] != "application/json"
+        ):
+            raise Failure(415)
+    allowed = (
+        {"cursor", "limit"}
+        if request.method == "GET" and request.url.path.endswith(("/conversations", "/turns"))
+        else set()
+    )
+    if set(request.query_params) - allowed:
+        raise Failure(422)
 
 
-@app.get("/openapi.json")
-async def spec():
-    return FileResponse(ROOT / "docs/api/openapi.json")
+class RequestMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        req = Request(scope)
+        req.state.request_id = new_id()
+
+        async def respond(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-ID"] = req.state.request_id
+                if req.url.path.startswith("/api/"):
+                    headers["Cache-Control"] = "no-store"
+            await send(message)
+
+        try:
+            if req.url.path.startswith("/api/"):
+                validate_request(req)
+        except Failure as exc:
+            await error(req, exc)(scope, receive, respond)
+            return
+        await self.app(scope, receive, respond)
+
+
+app.add_middleware(RequestMiddleware)
+for module in (auth, chat, conversation):
+    app.include_router(module.router, prefix="/api/v1")
+if (ROOT / "frontend/dist").is_dir():
+    app.mount("/", StaticFiles(directory=ROOT / "frontend/dist", html=True))

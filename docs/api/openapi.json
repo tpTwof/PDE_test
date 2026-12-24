@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "企业通用知识问答 Demo",
-    "version": "1.1.0",
-    "description": "设计契约。会话、权限、流事件与索引发布规则见接口文档.md。"
+    "title": "企业知识问答 · 目标契约",
+    "version": "1.0.0",
+    "description": "新系统设计，按 x-phase 分阶段实现。SSE 事件见 x-events。"
   },
   "servers": [
     {
@@ -16,101 +16,49 @@
     }
   ],
   "paths": {
-    "/auth/register": {
-      "post": {
-        "operationId": "register",
-        "summary": "注册普通员工账号并建立会话",
-        "parameters": [],
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Register"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "注册成功并自动登录",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/User"
-                }
-              }
-            },
-            "headers": {
-              "Set-Cookie": {
-                "description": "设置 sid 会话",
-                "schema": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              }
-            }
-          },
-          "403": {
-            "$ref": "#/components/responses/E403"
-          },
-          "409": {
-            "$ref": "#/components/responses/E409"
-          },
-          "422": {
-            "$ref": "#/components/responses/E422"
-          },
-          "429": {
-            "$ref": "#/components/responses/E429"
-          },
-          "503": {
-            "$ref": "#/components/responses/E503"
-          }
-        }
-      }
-    },
     "/auth/login": {
       "post": {
         "operationId": "login",
-        "summary": "登录",
-        "parameters": [],
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Login"
-              }
-            }
-          }
-        },
+        "summary": "预置登录",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "公开",
         "responses": {
           "200": {
-            "description": "登录",
+            "description": "预置登录",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/User"
+                  "$ref": "#/components/schemas/UserResponse"
                 }
               }
             },
             "headers": {
-              "Set-Cookie": {
-                "description": "设置 sid 会话",
+              "X-Request-ID": {
                 "schema": {
                   "type": "string",
-                  "minLength": 1
-                }
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "description": "sid 会话 Cookie"
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/E400"
-          },
           "401": {
             "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
           },
           "415": {
             "$ref": "#/components/responses/E415"
@@ -121,8 +69,22 @@
           "429": {
             "$ref": "#/components/responses/E429"
           },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
           "503": {
             "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
           }
         }
       }
@@ -130,21 +92,32 @@
     "/auth/me": {
       "get": {
         "operationId": "getMe",
-        "summary": "读取登录状态",
-        "parameters": [],
+        "summary": "当前身份",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "登录",
         "responses": {
           "200": {
-            "description": "读取登录状态",
+            "description": "当前身份",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/User"
+                  "$ref": "#/components/schemas/UserResponse"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -152,8 +125,8 @@
           "403": {
             "$ref": "#/components/responses/E403"
           },
-          "429": {
-            "$ref": "#/components/responses/E429"
+          "500": {
+            "$ref": "#/components/responses/E500"
           },
           "503": {
             "$ref": "#/components/responses/E503"
@@ -164,23 +137,33 @@
     "/auth/logout": {
       "post": {
         "operationId": "logout",
-        "summary": "注销会话",
-        "parameters": [],
+        "summary": "注销",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "登录",
         "responses": {
           "204": {
-            "description": "注销会话",
+            "description": "注销",
             "headers": {
-              "Set-Cookie": {
-                "description": "清除 sid 会话",
+              "X-Request-ID": {
                 "schema": {
                   "type": "string",
-                  "minLength": 1
-                }
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "description": "清除 sid"
               }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -191,30 +174,37 @@
           "429": {
             "$ref": "#/components/responses/E429"
           },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
           "503": {
             "$ref": "#/components/responses/E503"
           }
         }
       }
     },
-    "/chat/stream": {
+    "/turns": {
       "post": {
-        "operationId": "ask",
-        "summary": "提问或追问",
-        "parameters": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Question"
-              }
-            }
-          }
-        },
+        "operationId": "createTurn",
+        "summary": "提交问题",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "ask",
         "responses": {
           "200": {
-            "description": "SSE 事件序列见接口文档",
+            "description": "提交问题",
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            },
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -222,23 +212,20 @@
                 },
                 "x-events": {
                   "start": {
-                    "$ref": "#/components/schemas/Start"
+                    "$ref": "#/components/schemas/TurnStartedEvent"
                   },
-                  "delta": {
-                    "$ref": "#/components/schemas/Delta"
+                  "part": {
+                    "$ref": "#/components/schemas/AnswerPart"
                   },
                   "done": {
-                    "$ref": "#/components/schemas/Done"
+                    "$ref": "#/components/schemas/TurnCompletedEvent"
                   },
                   "error": {
-                    "$ref": "#/components/schemas/Error"
+                    "$ref": "#/components/schemas/ErrorResponse"
                   }
                 }
               }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -261,87 +248,66 @@
           "429": {
             "$ref": "#/components/responses/E429"
           },
-          "503": {
-            "$ref": "#/components/responses/E503"
-          }
-        }
-      }
-    },
-    "/sources/{source_id}": {
-      "get": {
-        "operationId": "preview",
-        "summary": "查看授权原文",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "source_id",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "查看授权原文",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Preview"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
-          },
-          "401": {
-            "$ref": "#/components/responses/E401"
-          },
-          "403": {
-            "$ref": "#/components/responses/E403"
-          },
-          "404": {
-            "$ref": "#/components/responses/E404"
-          },
-          "429": {
-            "$ref": "#/components/responses/E429"
+          "500": {
+            "$ref": "#/components/responses/E500"
           },
           "503": {
             "$ref": "#/components/responses/E503"
           }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          }
         }
       }
     },
-    "/turns/{turn_id}/trace": {
+    "/turns/{turn_id}": {
       "get": {
-        "operationId": "traceTurn",
-        "summary": "查看本轮检索排名，需 trace",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "turn_id",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
+        "operationId": "getTurn",
+        "summary": "断线后取结果",
+        "tags": [
+          "P1"
         ],
+        "x-phase": "P1",
+        "x-access": "ask",
         "responses": {
           "200": {
-            "description": "查看本轮检索排名，需 trace",
+            "description": "断线后取结果",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trace"
+                  "$ref": "#/components/schemas/Turn"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -355,33 +321,669 @@
           "409": {
             "$ref": "#/components/responses/E409"
           },
-          "429": {
-            "$ref": "#/components/responses/E429"
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
           },
           "503": {
             "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "turn_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      }
+    },
+    "/citations/{citation_id}": {
+      "get": {
+        "operationId": "getCitation",
+        "summary": "查看引用",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "ask",
+        "responses": {
+          "200": {
+            "description": "查看引用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CitationPreview"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "citation_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      }
+    },
+    "/conversations": {
+      "get": {
+        "operationId": "listConversations",
+        "summary": "我的会话",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "ask",
+        "responses": {
+          "200": {
+            "description": "我的会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationPageResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/conversations/{conversation_id}/turns": {
+      "get": {
+        "operationId": "listTurns",
+        "summary": "会话历史",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "ask",
+        "responses": {
+          "200": {
+            "description": "会话历史",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnPageResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/conversations/{conversation_id}": {
+      "patch": {
+        "operationId": "renameConversation",
+        "summary": "重命名",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "ask",
+        "responses": {
+          "200": {
+            "description": "重命名",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "415": {
+            "$ref": "#/components/responses/E415"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameConversationRequest"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteConversation",
+        "summary": "删除会话",
+        "tags": [
+          "P1"
+        ],
+        "x-phase": "P1",
+        "x-access": "ask",
+        "responses": {
+          "204": {
+            "description": "删除会话",
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      }
+    },
+    "/turns/{turn_id}/trace": {
+      "get": {
+        "operationId": "getTrace",
+        "summary": "查看排名",
+        "tags": [
+          "P2"
+        ],
+        "x-phase": "P2",
+        "x-access": "trace",
+        "responses": {
+          "200": {
+            "description": "查看排名",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrievalTraceResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "turn_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      }
+    },
+    "/auth/sso": {
+      "get": {
+        "operationId": "startSso",
+        "summary": "跳转企业登录",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "公开",
+        "responses": {
+          "302": {
+            "description": "跳转企业登录",
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              },
+              "EvidenceLocation": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "description": "受信任的登录地址或应用首页"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": []
+      }
+    },
+    "/auth/sso/callback": {
+      "get": {
+        "operationId": "ssoCallback",
+        "summary": "企业登录回调",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "公开",
+        "responses": {
+          "302": {
+            "description": "企业登录回调",
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "description": "sid 会话 Cookie"
+              },
+              "EvidenceLocation": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "description": "受信任的登录地址或应用首页"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": [],
+        "parameters": [
+          {
+            "name": "code",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "state",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "required": true,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/turns/{turn_id}/feedback": {
+      "put": {
+        "operationId": "putFeedback",
+        "summary": "评价答复",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "ask",
+        "responses": {
+          "204": {
+            "description": "评价答复",
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "415": {
+            "$ref": "#/components/responses/E415"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "turn_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitFeedbackRequest"
+              }
+            }
           }
         }
       }
     },
-    "/admin/documents": {
+    "/admin/knowledge-bases": {
       "get": {
-        "operationId": "listDocs",
-        "summary": "查看维护范围内的文档，需 maintain",
-        "parameters": [],
+        "operationId": "listBases",
+        "summary": "可管理库",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
         "responses": {
           "200": {
-            "description": "查看维护范围内的文档，需 maintain",
+            "description": "可管理库",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Documents"
+                  "$ref": "#/components/schemas/KnowledgeBasePageResponse"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -389,47 +991,263 @@
           "403": {
             "$ref": "#/components/responses/E403"
           },
-          "429": {
-            "$ref": "#/components/responses/E429"
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
           },
           "503": {
             "$ref": "#/components/responses/E503"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
       },
       "post": {
-        "operationId": "upload",
-        "summary": "导入或替换 Word，需 maintain",
-        "parameters": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Upload"
-              }
-            }
-          }
-        },
+        "operationId": "createBase",
+        "summary": "接入部门",
+        "tags": [
+          "P5"
+        ],
+        "x-phase": "P5",
+        "x-access": "operate",
         "responses": {
-          "202": {
-            "description": "导入或替换 Word，需 maintain",
+          "201": {
+            "description": "接入部门",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/KnowledgeBase"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
           },
           "403": {
             "$ref": "#/components/responses/E403"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
+          },
+          "415": {
+            "$ref": "#/components/responses/E415"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKnowledgeBaseRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/knowledge-bases/{kb_id}/versions": {
+      "get": {
+        "operationId": "listVersions",
+        "summary": "库内版本",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
+        "responses": {
+          "200": {
+            "description": "库内版本",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVersionPageResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "kb_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "document_no",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "state",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "processing",
+                "draft",
+                "published",
+                "retired",
+                "failed"
+              ]
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "uploadVersion",
+        "summary": "导入新版",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
+        "responses": {
+          "202": {
+            "description": "导入新版",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexJob"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
           },
           "409": {
             "$ref": "#/components/responses/E409"
@@ -446,50 +1264,292 @@
           "429": {
             "$ref": "#/components/responses/E429"
           },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
           "503": {
             "$ref": "#/components/responses/E503"
           }
-        }
-      }
-    },
-    "/admin/documents/{document_id}/policy": {
-      "put": {
-        "operationId": "updatePolicy",
-        "summary": "设置阅读与外发权限，需 maintain",
+        },
         "parameters": [
           {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
+            "name": "kb_id",
             "schema": {
               "type": "string",
-              "minLength": 1
-            }
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "Idempotency-Key",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "header"
           }
         ],
         "requestBody": {
           "required": true,
           "content": {
-            "application/json": {
+            "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/Policy"
+                "$ref": "#/components/schemas/UploadDocumentRequest"
               }
             }
           }
-        },
+        }
+      }
+    },
+    "/admin/versions/{version_id}": {
+      "get": {
+        "operationId": "getVersion",
+        "summary": "读取策略与修订号",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
         "responses": {
           "200": {
-            "description": "设置阅读与外发权限，需 maintain",
+            "description": "读取策略与修订号",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Doc"
+                  "$ref": "#/components/schemas/DocumentVersion"
                 }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/E400"
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "version_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "retireVersion",
+        "summary": "撤回版本",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
+        "responses": {
+          "204": {
+            "description": "撤回版本",
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "version_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "X-Revision",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true,
+            "in": "header"
+          }
+        ]
+      }
+    },
+    "/admin/versions/{version_id}/evidence": {
+      "get": {
+        "operationId": "listEvidence",
+        "summary": "核对切片",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
+        "responses": {
+          "200": {
+            "description": "核对切片",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidencePageResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "version_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/admin/versions/{version_id}/policy": {
+      "put": {
+        "operationId": "replacePolicy",
+        "summary": "更新策略",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
+        "responses": {
+          "200": {
+            "description": "更新策略",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVersion"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -512,80 +1572,75 @@
           "429": {
             "$ref": "#/components/responses/E429"
           },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
           "503": {
             "$ref": "#/components/responses/E503"
           }
-        }
-      }
-    },
-    "/admin/documents/{document_id}": {
-      "delete": {
-        "operationId": "withdraw",
-        "summary": "立即撤回，需 maintain",
+        },
         "parameters": [
           {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
+            "name": "version_id",
             "schema": {
               "type": "string",
-              "minLength": 1
-            }
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "X-Revision",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true,
+            "in": "header"
           }
         ],
-        "responses": {
-          "204": {
-            "description": "立即撤回，需 maintain"
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
-          },
-          "401": {
-            "$ref": "#/components/responses/E401"
-          },
-          "403": {
-            "$ref": "#/components/responses/E403"
-          },
-          "404": {
-            "$ref": "#/components/responses/E404"
-          },
-          "429": {
-            "$ref": "#/components/responses/E429"
-          },
-          "503": {
-            "$ref": "#/components/responses/E503"
-          }
-        }
-      }
-    },
-    "/admin/rebuild": {
-      "post": {
-        "operationId": "rebuild",
-        "summary": "重建部门索引，需 maintain",
-        "parameters": [],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Rebuild"
+                "$ref": "#/components/schemas/DocumentPolicy"
               }
             }
           }
-        },
+        }
+      }
+    },
+    "/admin/versions/{version_id}/publications": {
+      "post": {
+        "operationId": "publishVersion",
+        "summary": "发布或重建",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
         "responses": {
           "202": {
-            "description": "重建部门索引，需 maintain",
+            "description": "发布或重建",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/IndexJob"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -593,11 +1648,11 @@
           "403": {
             "$ref": "#/components/responses/E403"
           },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
           "409": {
             "$ref": "#/components/responses/E409"
-          },
-          "415": {
-            "$ref": "#/components/responses/E415"
           },
           "422": {
             "$ref": "#/components/responses/E422"
@@ -605,40 +1660,75 @@
           "429": {
             "$ref": "#/components/responses/E429"
           },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
           "503": {
             "$ref": "#/components/responses/E503"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "version_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "X-Revision",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true,
+            "in": "header"
+          },
+          {
+            "name": "Idempotency-Key",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "header"
+          }
+        ]
       }
     },
     "/admin/jobs/{job_id}": {
       "get": {
         "operationId": "getJob",
-        "summary": "查询任务，需 maintain",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "job_id",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
+        "summary": "查看任务",
+        "tags": [
+          "P3"
         ],
+        "x-phase": "P3",
+        "x-access": "maintain",
         "responses": {
           "200": {
-            "description": "查询任务，需 maintain",
+            "description": "查看任务",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/IndexJob"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
             }
-          },
-          "400": {
-            "$ref": "#/components/responses/E400"
           },
           "401": {
             "$ref": "#/components/responses/E401"
@@ -649,197 +1739,466 @@
           "404": {
             "$ref": "#/components/responses/E404"
           },
-          "429": {
-            "$ref": "#/components/responses/E429"
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
           },
           "503": {
             "$ref": "#/components/responses/E503"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "job_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
       }
     },
-    "/conversations": {
+    "/admin/feedback": {
       "get": {
-        "operationId": "listConversations",
+        "operationId": "listFeedback",
+        "summary": "查看反馈",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "查看反馈",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      },
-                      "count": {
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "title",
-                      "count"
-                    ]
-                  }
+                  "$ref": "#/components/schemas/FeedbackItemPageResponse"
                 }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
               }
             }
           },
-          "default": {
-            "description": "请求失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/conversations/{cid}": {
-      "parameters": [
-        {
-          "in": "path",
-          "name": "cid",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "get": {
-        "operationId": "getConversation",
-        "responses": {
-          "200": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "question": {
-                        "type": "string"
-                      },
-                      "parts": {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/components/schemas/Part"
-                        },
-                        "minItems": 1
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "question",
-                      "parts"
-                    ]
-                  }
-                }
-              }
-            }
+          "401": {
+            "$ref": "#/components/responses/E401"
           },
-          "default": {
-            "description": "请求失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "operationId": "renameConversation",
-        "responses": {
-          "204": {
-            "description": "成功"
+          "403": {
+            "$ref": "#/components/responses/E403"
           },
-          "default": {
-            "description": "请求失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
           }
         },
+        "parameters": [
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "kb_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/admin/feedback/{feedback_id}": {
+      "patch": {
+        "operationId": "resolveFeedback",
+        "summary": "处理反馈",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "maintain",
+        "responses": {
+          "200": {
+            "description": "处理反馈",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackItemResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
+          },
+          "415": {
+            "$ref": "#/components/responses/E415"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "feedback_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "X-Revision",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true,
+            "in": "header"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 80
-                  }
-                },
-                "required": [
-                  "title"
-                ]
+                "$ref": "#/components/schemas/ResolveFeedbackRequest"
               }
             }
           }
         }
-      },
-      "delete": {
-        "operationId": "deleteConversation",
+      }
+    },
+    "/admin/audit-events": {
+      "get": {
+        "operationId": "listAudit",
+        "summary": "查询审计",
+        "tags": [
+          "P4"
+        ],
+        "x-phase": "P4",
+        "x-access": "operate",
         "responses": {
-          "204": {
-            "description": "成功"
-          },
-          "default": {
-            "description": "请求失败",
+          "200": {
+            "description": "查询审计",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/AuditEventPageResponse"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "from",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "to",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "request_id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/admin/metrics": {
+      "get": {
+        "operationId": "getMetrics",
+        "summary": "汇总指标",
+        "tags": [
+          "P4"
+        ],
+        "x-phase": "P4",
+        "x-access": "operate",
+        "responses": {
+          "200": {
+            "description": "汇总指标",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "from",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "to",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "operationId": "checkReadiness",
+        "summary": "就绪探测",
+        "tags": [
+          "P4"
+        ],
+        "x-phase": "P4",
+        "x-access": "公开",
+        "responses": {
+          "200": {
+            "description": "就绪探测",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "本次 HTTP 请求标识"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        },
+        "security": []
       }
     }
   },
   "components": {
-    "securitySchemes": {
-      "session": {
-        "type": "apiKey",
-        "in": "cookie",
-        "name": "sid"
-      }
-    },
     "schemas": {
-      "Login": {
+      "ErrorResponse": {
         "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "unauthenticated",
+              "forbidden",
+              "not_found",
+              "conflict",
+              "too_large",
+              "unsupported_media",
+              "invalid_request",
+              "rate_limited",
+              "internal",
+              "unavailable"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "is_retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "request_id",
+          "code",
+          "message",
+          "is_retryable"
+        ],
+        "description": "HTTP 状态与 code 见调用手册，不返回内部异常"
+      },
+      "LoginRequest": {
+        "type": "object",
+        "additionalProperties": false,
         "properties": {
           "username": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 64
           },
           "password": {
             "type": "string",
             "minLength": 1,
+            "maxLength": 256,
             "format": "password",
             "writeOnly": true
           }
@@ -848,66 +2207,57 @@
           "username",
           "password"
         ],
-        "additionalProperties": false
+        "description": "仅限预置账号，P3 生产关闭"
       },
-      "User": {
+      "UserResponse": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
           "user_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
           },
-          "role": {
+          "display_name": {
             "type": "string",
-            "enum": [
-              "employee",
-              "hr",
-              "finance"
-            ]
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "group_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "uniqueItems": true
           },
           "permissions": {
             "type": "array",
             "items": {
               "type": "string",
               "enum": [
+                "ask",
                 "trace",
-                "maintain"
+                "maintain",
+                "operate"
               ]
-            }
+            },
+            "minItems": 0
           }
         },
         "required": [
           "user_id",
-          "role",
+          "display_name",
+          "group_ids",
           "permissions"
         ],
-        "additionalProperties": false
+        "description": "组由服务端解析，功能权限不代表文档可读"
       },
-      "Error": {
+      "ChatRequest": {
         "type": "object",
-        "properties": {
-          "code": {
-            "type": "string",
-            "minLength": 1
-          },
-          "message": {
-            "type": "string",
-            "minLength": 1
-          },
-          "request_id": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "request_id"
-        ],
-        "additionalProperties": false
-      },
-      "Question": {
-        "type": "object",
+        "additionalProperties": false,
         "properties": {
           "question": {
             "type": "string",
@@ -916,127 +2266,157 @@
           },
           "conversation_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
           }
         },
         "required": [
           "question"
         ],
-        "additionalProperties": false
+        "description": "P1 起省略 conversation_id 新建会话，传入本人已有会话 ID 继续追问"
       },
-      "Start": {
+      "EvidenceLocation": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "request_id": {
+          "label": {
             "type": "string",
-            "minLength": 1
-          },
-          "conversation_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "turn_id": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "required": [
-          "request_id",
-          "conversation_id",
-          "turn_id"
-        ],
-        "additionalProperties": false
-      },
-      "Delta": {
-        "type": "object",
-        "properties": {
-          "part": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "text": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "required": [
-          "part",
-          "text"
-        ],
-        "additionalProperties": false
-      },
-      "Source": {
-        "type": "object",
-        "properties": {
-          "source_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "chunk_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "document_no": {
-            "type": "string",
-            "minLength": 1
-          },
-          "title": {
-            "type": "string",
-            "minLength": 1
-          },
-          "version": {
-            "type": "string",
-            "minLength": 1
-          },
-          "department": {
-            "type": "string",
-            "enum": [
-              "hr",
-              "finance"
-            ]
+            "minLength": 1,
+            "maxLength": 300
           },
           "chapter": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 300
           },
-          "location": {
+          "paragraph": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "table_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "row_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sheet": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cell_range": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "region": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "start_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_ms": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
-          "source_id",
-          "chunk_id",
+          "label"
+        ],
+        "description": "label 为可读位置。DOCX 章节可缺，表行同时给出表号和数据行号。P5 扩展按格式填写"
+      },
+      "Citation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "citation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "kb_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "document_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "document_no": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "location": {
+            "$ref": "#/components/schemas/EvidenceLocation"
+          }
+        },
+        "required": [
+          "citation_id",
+          "kb_id",
+          "document_id",
+          "version_id",
           "document_no",
           "title",
           "version",
-          "department",
-          "chapter",
           "location"
         ],
-        "additionalProperties": false
+        "description": "从回答定位当前可见原文，version 为业务版本标签"
       },
-      "Preview": {
+      "CitationPreview": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "source": {
-            "$ref": "#/components/schemas/Source"
+          "citation": {
+            "$ref": "#/components/schemas/Citation"
           },
           "original": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 50000
           }
         },
         "required": [
-          "source",
+          "citation",
           "original"
         ],
-        "additionalProperties": false
+        "description": "原文保留表头，媒体返回获准的文字摘录或转写"
       },
-      "Part": {
+      "AnswerPart": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "part": {
+          "part_no": {
             "type": "integer",
             "minimum": 1
           },
@@ -1052,70 +2432,250 @@
           },
           "text": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 10000
           },
-          "sources": {
+          "citations": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Source"
-            }
+              "$ref": "#/components/schemas/Citation"
+            },
+            "minItems": 0
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "minItems": 1
           },
           "mode": {
             "type": "string",
             "enum": [
-              "hybrid",
+              "none",
+              "exact",
               "keyword",
-              "none"
+              "hybrid"
             ]
           },
-          "reasons": {
+          "degraded": {
             "type": "array",
             "items": {
               "type": "string",
               "enum": [
-                "embedding_timeout",
-                "generation_timeout",
                 "embedding_disabled",
+                "embedding_failed",
                 "generation_disabled",
+                "generation_failed",
                 "index_unavailable"
               ]
-            }
+            },
+            "minItems": 0
           }
         },
         "required": [
-          "part",
+          "part_no",
           "status",
           "text",
-          "sources",
+          "citations",
           "mode",
-          "reasons"
+          "degraded"
         ],
-        "additionalProperties": false
+        "description": "按原问题顺序编号，text 为完整子答，choices 仅用于澄清，degraded 列出实际降级原因",
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "answered",
+                    "evidence_only"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "citations": {
+                  "minItems": 1
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "citations": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "clarify"
+                  ]
+                }
+              }
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "choices"
+                ]
+              }
+            }
+          }
+        ]
       },
-      "Done": {
+      "TurnStartedEvent": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "request_id",
+          "conversation_id",
+          "turn_id"
+        ],
+        "description": "SSE start，标识已接收请求"
+      },
+      "TurnCompletedEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "part_count": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "turn_id",
+          "part_count"
+        ],
+        "description": "SSE done，已提交的子答数"
+      },
+      "Turn": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
           "parts": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Part"
+              "$ref": "#/components/schemas/AnswerPart"
             },
             "minItems": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
-          "parts"
+          "turn_id",
+          "conversation_id",
+          "question",
+          "parts",
+          "created_at"
         ],
-        "additionalProperties": false
+        "description": "仅返回提交成功的完整轮次"
       },
-      "Hit": {
+      "RenameConversationRequest": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "chunk_id": {
+          "title": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "description": "去除首尾空白后校验"
+      },
+      "Conversation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
           },
-          "bm25_rank": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "title",
+          "updated_at"
+        ],
+        "description": "仅本人可见，按最后活动倒序"
+      },
+      "RetrievalHit": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "keyword_rank": {
             "type": "integer",
             "minimum": 1
           },
@@ -1127,238 +2687,370 @@
             "type": "integer",
             "minimum": 1
           },
-          "rrf": {
-            "type": "number",
-            "minimum": 0
-          },
-          "cited": {
+          "is_cited": {
             "type": "boolean"
           }
         },
         "required": [
-          "chunk_id",
-          "rrf",
-          "cited"
+          "evidence_id",
+          "version_id",
+          "is_cited"
         ],
-        "additionalProperties": false
+        "description": "名次从 1 起，未命中该通道时省略对应字段"
       },
-      "Trace": {
+      "AnswerPartTrace": {
         "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "part_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kb_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "lookup",
+              "explain",
+              "compare",
+              "personal_status",
+              "action_request",
+              "unsupported",
+              "unclear"
+            ]
+          },
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RetrievalHit"
+            },
+            "minItems": 0
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "part_no",
+          "kb_ids",
+          "intent",
+          "hits",
+          "elapsed_ms"
+        ],
+        "description": "仅返回当前仍有权读取的库和证据，计时单位毫秒"
+      },
+      "RetrievalTraceResponse": {
+        "type": "object",
+        "additionalProperties": false,
         "properties": {
           "turn_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
           },
           "parts": {
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {
-                "part": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "departments": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "hr",
-                      "finance"
-                    ]
-                  }
-                },
-                "batches": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "mode": {
-                  "type": "string",
-                  "enum": [
-                    "hybrid",
-                    "keyword",
-                    "none"
-                  ]
-                },
-                "reasons": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "embedding_timeout",
-                      "generation_timeout",
-                      "embedding_disabled",
-                      "generation_disabled",
-                      "index_unavailable"
-                    ]
-                  }
-                },
-                "hits": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Hit"
-                  }
-                }
-              },
-              "required": [
-                "part",
-                "departments",
-                "batches",
-                "mode",
-                "reasons",
-                "hits"
-              ],
-              "additionalProperties": false
-            }
+              "$ref": "#/components/schemas/AnswerPartTrace"
+            },
+            "minItems": 1
           }
         },
         "required": [
           "turn_id",
           "parts"
         ],
-        "additionalProperties": false
+        "description": "检索诊断，不含提示词或模型推理过程"
       },
-      "Policy": {
+      "KnowledgeBase": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "roles": {
+          "kb_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "owner_group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reviewer_group_ids": {
             "type": "array",
             "items": {
               "type": "string",
-              "enum": [
-                "employee",
-                "hr",
-                "finance"
-              ]
+              "minLength": 1,
+              "maxLength": 128
             },
+            "minItems": 0,
             "uniqueItems": true
-          },
-          "allow_embedding": {
-            "type": "boolean"
-          },
-          "allow_generation": {
-            "type": "boolean"
           }
         },
         "required": [
-          "roles",
-          "allow_embedding",
-          "allow_generation"
+          "kb_id",
+          "name",
+          "scope",
+          "owner_group_id",
+          "reviewer_group_ids"
         ],
-        "additionalProperties": false
+        "description": "知识库及其业务边界"
       },
-      "Doc": {
+      "CreateKnowledgeBaseRequest": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "document_id": {
+          "name": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
           },
-          "document_no": {
+          "scope": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 500
           },
-          "title": {
+          "owner_group_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
           },
-          "version": {
-            "type": "string",
-            "minLength": 1
-          },
-          "department": {
-            "type": "string",
-            "enum": [
-              "hr",
-              "finance"
-            ]
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "active",
-              "withdrawn"
-            ]
-          },
-          "policy": {
-            "$ref": "#/components/schemas/Policy"
+          "reviewer_group_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "uniqueItems": true
           }
         },
         "required": [
-          "document_id",
-          "document_no",
-          "title",
-          "version",
-          "department",
-          "state",
-          "policy"
+          "name",
+          "scope",
+          "owner_group_id",
+          "reviewer_group_ids"
         ],
-        "additionalProperties": false
+        "description": "新库默认无文档，负责人组取得该库维护范围"
       },
-      "Documents": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/Doc"
-        }
-      },
-      "Upload": {
+      "UploadDocumentRequest": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
           "file": {
             "type": "string",
-            "format": "binary",
-            "description": "单个 .docx 文件"
-          },
-          "department": {
-            "type": "string",
-            "enum": [
-              "hr",
-              "finance"
-            ]
+            "format": "binary"
           },
           "document_no": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
           },
           "version": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "applicability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
           }
         },
         "required": [
           "file",
-          "department",
           "document_no",
-          "version"
+          "version",
+          "title",
+          "applicability"
         ],
-        "additionalProperties": false
+        "description": "multipart，库内按 document_no 归并逻辑文档。version 标签不可重复。单文件上限 P3 为 10 MiB，P5 为 100 MiB"
       },
-      "Rebuild": {
+      "DocumentPolicy": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "department": {
-            "type": "string",
-            "enum": [
-              "hr",
-              "finance"
-            ]
+          "reader_group_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "can_embed_externally": {
+            "type": "boolean"
+          },
+          "can_generate_externally": {
+            "type": "boolean"
           }
         },
         "required": [
-          "department"
+          "reader_group_ids",
+          "can_embed_externally",
+          "can_generate_externally"
         ],
-        "additionalProperties": false
+        "description": "完整替换，空组拒绝所有阅读，两个外发许可相互独立"
       },
-      "Job": {
+      "DocumentVersion": {
         "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kb_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "document_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "document_no": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "applicability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "processing",
+              "draft",
+              "published",
+              "retired",
+              "failed"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "policy": {
+            "$ref": "#/components/schemas/DocumentPolicy"
+          },
+          "effective_policy": {
+            "$ref": "#/components/schemas/DocumentPolicy"
+          }
+        },
+        "required": [
+          "kb_id",
+          "document_id",
+          "version_id",
+          "document_no",
+          "version",
+          "title",
+          "applicability",
+          "state",
+          "revision",
+          "policy",
+          "effective_policy"
+        ],
+        "description": "revision 用于并发校验。policy 为拟发布策略，effective_policy 为当前生效策略"
+      },
+      "Evidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "location": {
+            "$ref": "#/components/schemas/EvidenceLocation"
+          },
+          "original": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50000
+          }
+        },
+        "required": [
+          "evidence_id",
+          "version_id",
+          "location",
+          "original"
+        ],
+        "description": "发布前核对切片和原始位置，限获准查看草稿者"
+      },
+      "IndexJob": {
+        "type": "object",
+        "additionalProperties": false,
         "properties": {
           "job_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ingest",
+              "publish"
+            ]
           },
           "state": {
             "type": "string",
@@ -1369,152 +3061,637 @@
               "failed"
             ]
           },
-          "document_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "batch_id": {
-            "type": "string",
-            "minLength": 1
-          },
           "error": {
-            "$ref": "#/components/schemas/Error"
+            "$ref": "#/components/schemas/ErrorResponse"
           }
         },
         "required": [
           "job_id",
+          "request_id",
+          "version_id",
+          "kind",
           "state"
         ],
-        "additionalProperties": false
-      },
-      "Register": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "username",
-          "password"
-        ],
-        "properties": {
-          "username": {
-            "type": "string",
-            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{2,31}$",
-            "description": "忽略大小写，保留 demo_ 前缀"
-          },
-          "password": {
-            "type": "string",
-            "minLength": 8,
-            "maxLength": 128,
-            "format": "password",
-            "writeOnly": true,
-            "description": "不能全为空白"
-          },
-          "invite_code": {
-            "type": "string",
-            "writeOnly": true,
-            "maxLength": 256,
-            "description": "由服务端配置决定是否需要"
+        "description": "导入或发布任务，失败时返回 error，按 job_id 轮询",
+        "if": {
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "error"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "error"
+            ]
           }
         }
+      },
+      "SubmitFeedbackRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "rating": {
+            "type": "string",
+            "enum": [
+              "helpful",
+              "unhelpful"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "rating"
+        ],
+        "description": "每人每轮一条，重复提交覆盖"
+      },
+      "ResolveFeedbackRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "dismissed"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "state",
+          "note"
+        ],
+        "description": "处理结果，revision 取自反馈记录"
+      },
+      "FeedbackItemResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "feedback_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kb_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "part_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "version_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "resolved",
+              "dismissed"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "rating": {
+            "type": "string",
+            "enum": [
+              "helpful",
+              "unhelpful"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "feedback_id",
+          "revision",
+          "kb_id",
+          "part_no",
+          "version_ids",
+          "state",
+          "rating",
+          "updated_at"
+        ],
+        "description": "按库和子答分发，摘要与评论仅在允许时返回"
+      },
+      "AuditEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "actor_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "resource_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "success",
+              "denied",
+              "failed"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "event_id",
+          "request_id",
+          "actor_id",
+          "action",
+          "resource_id",
+          "outcome",
+          "created_at"
+        ],
+        "description": "只记录操作元数据，不含正文"
+      },
+      "MetricsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "turns": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "degraded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active_users": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "helpful": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "first_part_p95_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "turns",
+          "failed",
+          "degraded",
+          "active_users",
+          "helpful",
+          "rated"
+        ],
+        "description": "UTC 时间窗，计数按轮次。无延迟样本时省略 P95"
+      },
+      "ReadinessResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "description": "就绪检查仅表示核心读链路可服务"
+      },
+      "ConversationPageResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Conversation"
+            },
+            "minItems": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "最后一页省略 next_cursor"
+      },
+      "TurnPageResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Turn"
+            },
+            "minItems": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "最后一页省略 next_cursor"
+      },
+      "KnowledgeBasePageResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeBase"
+            },
+            "minItems": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "最后一页省略 next_cursor"
+      },
+      "DocumentVersionPageResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentVersion"
+            },
+            "minItems": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "最后一页省略 next_cursor"
+      },
+      "EvidencePageResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "minItems": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "最后一页省略 next_cursor"
+      },
+      "FeedbackItemPageResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FeedbackItemResponse"
+            },
+            "minItems": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "最后一页省略 next_cursor"
+      },
+      "AuditEventPageResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            },
+            "minItems": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "最后一页省略 next_cursor"
+      }
+    },
+    "securitySchemes": {
+      "session": {
+        "type": "apiKey",
+        "name": "sid",
+        "in": "cookie"
       }
     },
     "responses": {
-      "E400": {
-        "description": "请求格式错误",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
       "E401": {
-        "description": "未登录或会话过期",
+        "description": "登录失效或凭证错误 · unauthenticated",
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/ErrorResponse"
             }
           }
-        }
-      },
-      "E415": {
-        "description": "不支持的媒体类型",
-        "content": {
-          "application/json": {
+        },
+        "headers": {
+          "X-Request-ID": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "E422": {
-        "description": "参数校验失败",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "E429": {
-        "description": "请求过多",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "E503": {
-        "description": "服务不可用",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
           }
         }
       },
       "E403": {
-        "description": "缺少操作权限或来源校验失败",
+        "description": "缺少功能权限或来源不合法 · forbidden",
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/ErrorResponse"
             }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
           }
         }
       },
       "E404": {
-        "description": "资源不存在或不可见",
+        "description": "资源不存在或不可见 · not_found",
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/ErrorResponse"
             }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
           }
         }
       },
       "E409": {
-        "description": "状态冲突",
+        "description": "并发、幂等键或版本冲突 · conflict",
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/ErrorResponse"
             }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
           }
         }
       },
       "E413": {
-        "description": "文件过大",
+        "description": "文件过大 · too_large",
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Error"
+              "$ref": "#/components/schemas/ErrorResponse"
             }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
+          }
+        }
+      },
+      "E415": {
+        "description": "不支持的格式 · unsupported_media",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
+          }
+        }
+      },
+      "E422": {
+        "description": "参数校验失败 · invalid_request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
+          }
+        }
+      },
+      "E429": {
+        "description": "请求过多 · rate_limited",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
+          }
+        }
+      },
+      "E500": {
+        "description": "服务内部错误 · internal",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
+          }
+        }
+      },
+      "E503": {
+        "description": "必要依赖不可用 · unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "headers": {
+          "X-Request-ID": {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "本次 HTTP 请求标识"
           }
         }
       }

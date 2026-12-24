@@ -1,3 +1,7 @@
+import createClient from "openapi-fetch";
+import type { paths, components } from "./schema";
+export type Types = components["schemas"];
+const api = createClient<paths>({ baseUrl: "/api/v1" });
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -5,48 +9,50 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
-
-export function message(e: unknown) {
-  return e instanceof ApiError ? e.message : "连接失败，请检查网络后重试";
+export function check(response: Response, error?: Types["ErrorResponse"]) {
+  if (response.ok) return;
+  if (response.status === 401) window.dispatchEvent(new Event("expired"));
+  throw new ApiError(response.status, error?.message ?? "连接中断，请重试");
 }
-
-export async function request(
-  path: string,
-  method: string,
-  body?: unknown,
-  signal?: AbortSignal,
-) {
-  const form = body instanceof FormData;
-  const res = await fetch("/api/v1" + path, {
-    method,
-    signal,
-    credentials: "same-origin",
-    headers: body && !form ? { "Content-Type": "application/json" } : undefined,
-    body: form ? body : JSON.stringify(body),
-  });
-  if (!res.ok) {
-    if (res.status === 401 && !path.startsWith("/auth/"))
-      window.dispatchEvent(new Event("session-expired"));
-    const data = await res.json().catch(() => null);
-    const description =
-      res.status === 404
-        ? "内容已失效或无权访问"
-        : data?.message || "操作失败，请重试";
-    throw new ApiError(
-      res.status,
-      description +
-        (data?.request_id ? "（请求编号 " + data.request_id + "）" : ""),
-    );
-  }
-  return res;
-}
-
-export async function api<T>(
-  path: string,
-  method = "GET",
-  body?: unknown,
-  signal?: AbortSignal,
+async function read<T>(
+  result: Promise<{
+    data?: T;
+    error?: Types["ErrorResponse"];
+    response: Response;
+  }>,
 ): Promise<T> {
-  const res = await request(path, method, body, signal);
-  return res.status === 204 ? (undefined as T) : await res.json();
+  const { data, error, response } = await result;
+  check(response, error);
+  return data!;
 }
+export const login = (body: Types["LoginRequest"]) =>
+  read(api.POST("/auth/login", { body }));
+export const getMe = () => read(api.GET("/auth/me"));
+export const logout = () => read(api.POST("/auth/logout"));
+export const getCitation = (citation_id: string) =>
+  read(
+    api.GET("/citations/{citation_id}", { params: { path: { citation_id } } }),
+  );
+export const getTurn = (turn_id: string) =>
+  read(api.GET("/turns/{turn_id}", { params: { path: { turn_id } } }));
+export const listConversations = (cursor?: string) =>
+  read(api.GET("/conversations", { params: { query: { cursor } } }));
+export const listTurns = (conversation_id: string, cursor?: string) =>
+  read(
+    api.GET("/conversations/{conversation_id}/turns", {
+      params: { path: { conversation_id }, query: { cursor, limit: 100 } },
+    }),
+  );
+export const deleteConversation = (conversation_id: string) =>
+  read(
+    api.DELETE("/conversations/{conversation_id}", {
+      params: { path: { conversation_id } },
+    }),
+  );
+export const renameConversation = (conversation_id: string, title: string) =>
+  read(
+    api.PATCH("/conversations/{conversation_id}", {
+      params: { path: { conversation_id } },
+      body: { title },
+    }),
+  );

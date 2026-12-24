@@ -1,93 +1,36 @@
-import asyncio
-import secrets
-import time
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from secrets import token_urlsafe
 
-from backend.auth import crud as credentials
-from backend.common.errors import require
-from backend.common.ids import uid
-from backend.config import accounts, secure, settings
+from backend.core.exceptions import Failure
 
-sessions = {}
-workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="credentials")
-attempts = {}
+from . import repository
+from .schema import LoginRequest, RequestContext, UserResponse
 
 
-def throttle(client, action):
-    now = time.monotonic()
-    if len(attempts) > 512:
-        for key in list(attempts):
-            if attempts[key][-1] <= now - 60:
-                del attempts[key]
-    recent = attempts.setdefault((client, action), deque())
-    while recent and recent[0] <= now - 60:
-        recent.popleft()
-    require(len(recent) < (10 if action == "register" else 30), 429)
-    recent.append(now)
+def initialize_accounts() -> None:
+    repository.seed_accounts()
 
 
-def current(sid):
-    s = sessions.get(sid)
-    require(s and s["expires"] > time.time(), 401)
-    return s
+def authenticate_session(sid: str) -> UserResponse:
+    if user := repository.find_user(sid):
+        return user
+    raise Failure(401)
 
 
-def logout(sid):
-    sessions.pop(sid, None)
+def login(body: LoginRequest) -> tuple[str, UserResponse]:
+    password_hash = repository.find_hash(body.username)
+    if not password_hash or not repository.passwords.verify(
+        body.password.get_secret_value(), password_hash
+    ):
+        raise Failure(401)
+    sid = token_urlsafe(32)
+    repository.store_login(body.username, sid)
+    return sid, authenticate_session(sid)
 
 
-async def register(username, password, invite_code, previous_sid, local):
-    username = username.lower()
-    require(not username.startswith("demo_") and password.strip(), 422)
-    invite = settings.invite_code()
-    if invite:
-        require(
-            secrets.compare_digest(invite.encode(), invite_code.strip().encode()), 403
-        )
-    else:
-        require(local and not secure, 403)
-    created = await asyncio.get_running_loop().run_in_executor(
-        workers, credentials.create, username, password
-    )
-    require(created, 409)
-    return issue_session(username, previous_sid)
+def recheck(context: RequestContext) -> None:
+    if authenticate_session(context.sid.get_secret_value()) != context.user:
+        raise Failure(403)
 
 
-async def authenticate(username, provided, previous_sid, local):
-    username = username.strip().lower()
-    if not username.startswith("demo_"):
-        require(3 <= len(username) <= 32 and 8 <= len(provided) <= 128, 401)
-        valid = await asyncio.get_running_loop().run_in_executor(
-            workers, credentials.verify, username, provided
-        )
-        require(valid, 401)
-        return issue_session(username, previous_sid)
-    name = username.removeprefix("demo_")
-    password = settings.demo_password(name)
-    if not secure and not password and name in accounts and local:
-        password = "Yuxing2026!"
-    require(
-        username == "demo_" + name
-        and password
-        and secrets.compare_digest(password.encode(), provided.encode()),
-        401,
-    )
-    return issue_session(username, previous_sid, *accounts[name])
-
-
-def issue_session(username, previous_sid, role="employee", permissions=()):
-    permissions = list(permissions)
-    user = {"user_id": username, "role": role, "permissions": permissions}
-    sid = uid()
-    for k in list(sessions):
-        if k == previous_sid or sessions[k]["expires"] <= time.time():
-            sessions.pop(k)
-    sessions[sid] = {
-        "user": user,
-        "expires": time.time() + 28800,
-        "convs": {},
-        "sources": {},
-        "turns": {},
-    }
-    return sid, user
+def logout(context: RequestContext) -> None:
+    repository.remove_login(context.sid.get_secret_value())

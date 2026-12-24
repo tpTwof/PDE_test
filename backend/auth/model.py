@@ -1,14 +1,19 @@
-from pydantic import Field
+from sqlalchemy import JSON
+from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.common.model import Input
-
-
-class Login(Input):
-    username: str
-    password: str
+from backend.core.database import Base
 
 
-class Register(Input):
-    username: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{2,31}$")
-    password: str = Field(min_length=8, max_length=128)
-    invite_code: str = Field(default="", max_length=256)
+class Account(Base):
+    __tablename__ = "accounts"
+    user_id: Mapped[str] = mapped_column(primary_key=True)
+    display_name: Mapped[str]
+    group_ids: Mapped[list[str]] = mapped_column(JSON)
+    password_hash: Mapped[str]
+
+
+class Login(Base):
+    __tablename__ = "logins"
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str]
+    expires: Mapped[float]

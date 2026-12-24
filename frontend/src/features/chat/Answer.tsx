@@ -1,38 +1,88 @@
-import { BookOpen, ChevronRight } from "lucide-react";
-import { Mode, type Lookup } from "./Evidence";
-import { departments, statuses } from "../../constants";
-import type { Part } from "../../types";
+import { useState } from "react";
+import { ChevronRight, FileText } from "lucide-react";
+import { getCitation, type Types } from "../../api/client";
+import { Dialog } from "../../components/Dialog";
+import { Mark } from "../../components/Mark";
+
 export function Answer({
-  part: p,
-  open,
+  part,
+  ask,
+  active,
 }: {
-  part: Part;
-  open: (lookup: Lookup) => void;
+  part: Types["AnswerPart"];
+  ask: (choice: string) => void;
+  active: boolean;
 }) {
+  const [preview, setPreview] = useState<Types["CitationPreview"]>(),
+    [error, setError] = useState(false);
+  async function previewSource(id: string) {
+    try {
+      setPreview(await getCitation(id));
+    } catch {
+      setError(true);
+    }
+  }
   return (
-    <section className="answer">
-      {p.status !== "answered" && <small>{statuses[p.status]}</small>}
-      <div className="reply">{p.text}</div>
-      {p.sources.map((s) => (
-        <button
-          className="source"
-          key={s.source_id}
-          onClick={() => open({ type: "source", id: s.source_id })}
-        >
-          <BookOpen />
-          <span>
-            <strong>{s.title}</strong>
+    <div className="answer">
+      <Mark size={30} />
+      <div>
+        {part.status === "evidence_only" && <small>相关原文</small>}
+        <div className="text">{part.text}</div>
+        {active && part.choices && (
+          <div className="choices">
+            {part.choices.map((c) => (
+              <button key={c} onClick={() => ask(c)}>
+                {c}
+              </button>
+            ))}
+          </div>
+        )}
+        {part.citations.map((c) => (
+          <button
+            className="citation"
+            key={c.citation_id}
+            onClick={() => previewSource(c.citation_id)}
+          >
+            <FileText />
+            <span>
+              {c.title}
+              <small>
+                {c.document_no} · {c.version} · {c.location.label}
+              </small>
+            </span>
+            <ChevronRight />
+          </button>
+        ))}
+        {preview && (
+          <Dialog title="引用原文" close={() => setPreview(undefined)}>
+            <h3>{preview.citation.title}</h3>
             <small>
-              {departments[s.department]} · {s.document_no} · {s.version}
-              <br />
-              {s.chapter} · {s.location}
+              {preview.citation.document_no} · {preview.citation.version}
             </small>
-          </span>
-          <span className="read">查看原文</span>
-          <ChevronRight />
-        </button>
-      ))}
-      <Mode item={p} />
-    </section>
+            <p>{preview.citation.location.label}</p>
+            {preview.citation.location.table_no ? (
+              <dl>
+                {preview.original.split("\n").map((line, i) => {
+                  const [key, ...value] = line.split("：");
+                  return (
+                    <div key={i}>
+                      <dt>{key}</dt>
+                      <dd>{value.join("：")}</dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            ) : (
+              <div className="text">{preview.original}</div>
+            )}
+          </Dialog>
+        )}
+        {error && (
+          <Dialog title="暂时无法读取原文" close={() => setError(false)}>
+            请刷新会话，检查资料是否仍可查阅。
+          </Dialog>
+        )}
+      </div>
+    </div>
   );
 }

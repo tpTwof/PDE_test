@@ -1,37 +1,70 @@
-from fastapi import APIRouter
+from typing import Annotated
 
-from backend.auth.dependencies import Session
-from backend.conversation import service
-from backend.conversation.model import Rename
+from fastapi import APIRouter, Depends, Query, Request
 
-api = APIRouter()
+from backend.auth.router import require_ask
+from backend.auth.schema import RequestContext
+from backend.core.schema import ID
 
+from . import service
+from .schema import (
+    CitationPreview,
+    Conversation,
+    ConversationPageResponse,
+    RenameConversationRequest,
+    Turn,
+    TurnPageResponse,
+)
 
-@api.get("/conversations")
-async def history(s: Session):
-    return service.history(s)
-
-
-@api.get("/conversations/{cid}")
-async def detail(cid: str, s: Session):
-    return service.detail(cid, s)
-
-
-@api.patch("/conversations/{cid}", status_code=204)
-async def rename(cid: str, data: Rename, s: Session):
-    service.rename(cid, data.title, s)
-
-
-@api.delete("/conversations/{cid}", status_code=204)
-async def delete(cid: str, s: Session):
-    service.delete(cid, s)
+router = APIRouter()
+Context = Annotated[RequestContext, Depends(require_ask)]
+Limit = Annotated[int, Query(ge=1, le=100)]
+Cursor = Annotated[str | None, Query(min_length=1, max_length=1024)]
 
 
-@api.get("/sources/{source_id}")
-async def preview(source_id: str, s: Session):
-    return service.preview(source_id, s)
+@router.get("/turns/{turn_id}", operation_id="getTurn", response_model_exclude_none=True)
+async def get_turn(request: Request, context: Context, turn_id: ID) -> Turn:
+    return await request.app.state.conversations.get_turn(context, turn_id)
 
 
-@api.get("/turns/{turn_id}/trace")
-async def trace(turn_id: str, s: Session):
-    return service.trace(turn_id, s)
+@router.get(
+    "/citations/{citation_id}", operation_id="getCitation", response_model_exclude_none=True
+)
+def get_citation(context: Context, citation_id: ID) -> CitationPreview:
+    return service.preview_citation(context, citation_id)
+
+
+@router.get("/conversations", operation_id="listConversations", response_model_exclude_none=True)
+def list_conversations(
+    context: Context, limit: Limit = 20, cursor: Cursor = None
+) -> ConversationPageResponse:
+    return service.list_conversations(context, limit, cursor)
+
+
+@router.get(
+    "/conversations/{conversation_id}/turns",
+    operation_id="listTurns",
+    response_model_exclude_none=True,
+)
+async def list_turns(
+    request: Request,
+    context: Context,
+    conversation_id: ID,
+    limit: Limit = 20,
+    cursor: Cursor = None,
+) -> TurnPageResponse:
+    return await request.app.state.conversations.list_turns(context, conversation_id, limit, cursor)
+
+
+@router.patch("/conversations/{conversation_id}", operation_id="renameConversation")
+def rename_conversation(
+    context: Context, conversation_id: ID, body: RenameConversationRequest
+) -> Conversation:
+    return service.rename(context, conversation_id, body.title)
+
+
+@router.delete(
+    "/conversations/{conversation_id}", operation_id="deleteConversation", status_code=204
+)
+async def delete_conversation(request: Request, context: Context, conversation_id: ID) -> None:
+    await request.app.state.conversations.delete(context, conversation_id)

@@ -1,279 +1,340 @@
-import { useEffect, useRef, useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
-  ChartNoAxesColumn,
+  BookOpen,
   Clock3,
-  CornerDownLeft,
-  Files,
+  Ellipsis,
+  LogOut,
+  MessageSquare,
   PanelLeft,
-  ReceiptText,
-  RefreshCw,
-  ShieldCheck,
+  Square,
+  SquarePen,
+  Wallet,
+  Pencil,
+  Trash2,
+  X,
 } from "lucide-react";
-import { useChat } from "./useChat";
-import History from "./History";
-import { Mark } from "../../components/Brand";
-import { Modal } from "../../components/Modal";
-import { Evidence, type Lookup } from "./Evidence";
+import * as api from "../../api/client";
+import { Mark, Brand } from "../../components/Mark";
+import { Dialog } from "../../components/Dialog";
 import { Answer } from "./Answer";
-
-const samples = [
-  [Clock3, "按两江工厂版考勤作业手册，申请由谁负责、多久完成？"],
-  [ReceiptText, "我替公司垫了钱，第一步交给谁办，几天能办完？"],
-  [Files, "两江版考勤手册和报销工作指引的申请时限各是多少？"],
-  [Clock3, "考勤作业手册里的申请要多久？"],
-  [ReceiptText, "费用报销台账首表的申请岗位是什么？"],
-  [ShieldCheck, "我上个月那笔报销到账了吗？"],
-] as const;
+import { useChat } from "./useChat";
+type T = api.Types;
 
 export default function Chat({
-  visible,
-  trace,
+  user,
+  onLogout,
 }: {
-  visible: boolean;
-  trace: boolean;
+  user: T["UserResponse"];
+  onLogout: () => void;
 }) {
   const chat = useChat();
-  const { turns, send, busy, reset, history, active, change, load, notice } =
-    chat;
-  const [drawer, showDrawer] = useState(false);
-  const [collapsed, collapse] = useState(false);
-  async function select(id?: string) {
-    follow.current = true;
-    if (id) {
-      if (!(await load(id))) {
-        showDrawer(false);
-        return;
-      }
-    } else reset();
-    setDraft("");
-    showDrawer(false);
-    input.current?.focus();
+  const { pending, loading, cid, history, turns, ask, input, setInput } = chat;
+  const [sidebar, setSidebar] = useState(() => window.innerWidth > 760);
+  const [edit, setEdit] = useState<T["Conversation"]>(),
+    [remove, setRemove] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const area = useRef<HTMLTextAreaElement>(null),
+    end = useRef<HTMLDivElement>(null);
+  const busy = !!pending || loading;
+  const title = history.find((x) => x.conversation_id === cid)?.title;
+  function open(id?: string) {
+    if (window.innerWidth <= 760) setSidebar(false);
+    void chat.open(id);
   }
-  const sidebar = <History {...{ history, active, change, busy, select }} />;
-  const [draft, setDraft] = useState("");
-  const [page, setPage] = useState(0);
-  const [lookup, setLookup] = useState<Lookup>();
-  const input = useRef<HTMLTextAreaElement>(null);
-  const log = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const empty = !turns.length;
-  const latest = turns.at(-1);
-  const clarify = latest?.parts?.at(-1)?.status === "clarify";
-  const attendance =
-    latest?.parts?.length === 1 &&
-    latest.parts.some((p) =>
-      p.sources.some(
-        (s) => s.title.includes("考勤") && s.title.includes("手册"),
-      ),
-    );
   useEffect(() => {
-    const box = log.current;
-    if (visible && box && follow.current) box.scrollTop = box.scrollHeight;
-  }, [turns, visible]);
+    end.current?.scrollIntoView({ block: "end" });
+    if (!busy && window.innerWidth > 760) area.current?.focus();
+  }, [turns, pending, loading, chat.verified]);
   useEffect(() => {
-    const el = input.current!;
+    const el = area.current!;
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 160) + "px";
-  }, [draft, visible]);
-  function submit(q: string) {
-    if (busy || !q.trim()) return;
-    follow.current = true;
-    setDraft("");
-    void send(q);
+    el.style.height = el.scrollHeight + "px";
+  }, [input]);
+  useEffect(() => {
+    const media = matchMedia("(max-width:760px)");
+    const resize = () => setSidebar(!media.matches);
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  async function modify(name: string) {
+    if (!edit || saving) return;
+    setSaving(true);
+    try {
+      if (remove) {
+        await api.deleteConversation(edit.conversation_id);
+        if (cid === edit.conversation_id) open();
+      } else await api.renameConversation(edit.conversation_id, name.trim());
+      await chat.refresh();
+    } catch (e) {
+      chat.fail(e);
+    } finally {
+      setEdit(undefined);
+      setSaving(false);
+    }
   }
-  return (
-    <div className="desk" hidden={!visible}>
-      {!collapsed && <div className="rail">{sidebar}</div>}
-      {drawer && visible && (
-        <Modal title="会话列表" close={() => showDrawer(false)}>
-          {sidebar}
-        </Modal>
-      )}
-      <main className={"chat " + (empty ? "empty" : "")}>
-        <div className="chat-actions">
-          <button
-            className="icon"
-            aria-label="切换会话列表"
-            title="切换会话列表"
-            onClick={() =>
-              window.matchMedia("(max-width: 800px)").matches
-                ? showDrawer(true)
-                : collapse(!collapsed)
-            }
-          >
-            <PanelLeft />
+  const composer = (
+    <div className="composer">
+      <textarea
+        rows={1}
+        ref={area}
+        maxLength={2000}
+        value={input}
+        placeholder={
+          turns.length ? "继续追问…" : "输入问题，或提供文件编号、表号…"
+        }
+        aria-label="输入问题"
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void ask(input);
+          }
+        }}
+      />
+      <div>
+        <small>
+          <BookOpen />
+          企业知识库
+        </small>
+        {pending ? (
+          <button className="send" onClick={chat.stop} aria-label="停止回答">
+            <Square size={15} fill="currentColor" />
           </button>
-          <strong>
-            {history.find((item) => item.id === active)?.title ?? "新对话"}
-          </strong>
-        </div>
-        {notice && (
-          <div role="alert">
-            {notice}
-            <button disabled={busy} onClick={() => void load()}>
-              刷新列表
-            </button>
-          </div>
-        )}
-        {empty ? (
-          <div className="column welcome">
-            <svg
-              className="vehicle"
-              viewBox="0 0 300 90"
-              fill="none"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path
-                strokeWidth="2.6"
-                d="M10 60L17 43L63 36Q101 13 145 14Q182 13 226 41Q270 45 283 58L289 73H263M211 74H92M40 73L12 70L10 60H25M93 39L206 41L181 28M147 21L154 40M244 50L277 57M99 66L196 60"
-              />
-              <path d="M18 50H37L30 55H12M160 48H170M111 48H121M9 85H291" />
-              {[66, 237].map((cx) => (
-                <g key={cx}>
-                  <circle cx={cx} cy="65" r="19" strokeWidth="3" />
-                  <circle cx={cx} cy="65" r="10" />
-                </g>
-              ))}
-            </svg>
-            <h1>今天想了解哪项制度？</h1>
-            <p>查询考勤、费用报销，或输入文件编号查找原文。</p>
-          </div>
         ) : (
-          <div
-            className="log"
-            ref={log}
-            onScroll={(e) => {
-              const box = e.currentTarget;
-              follow.current =
-                box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-            }}
+          <button
+            className="send"
+            disabled={loading || !input.trim()}
+            onClick={() => ask(input)}
+            aria-label="发送"
           >
-            <div className="column">
-              {turns.map((t, i) => (
-                <article key={i}>
-                  <div className="question">{t.question}</div>
-                  <div className="assistant">
-                    <Mark />
-                    知识助手{" "}
-                    {t.latency !== undefined && (
-                      <small>首字 {t.latency} ms</small>
-                    )}
-                  </div>
-                  {t.error ? (
-                    <div role="alert">{t.error}</div>
-                  ) : t.parts ? (
-                    t.parts.map((p) => (
-                      <Answer part={p} key={p.part} open={setLookup} />
-                    ))
-                  ) : t.draft.length ? (
-                    t.draft.map((s, j) => (
-                      <div key={j} className="reply">
-                        {s}
-                      </div>
-                    ))
-                  ) : (
-                    <span className="pending">正在检索授权资料…</span>
-                  )}
-                  {trace && t.parts && t.id && (
-                    <button
-                      className="trace"
-                      onClick={() => setLookup({ type: "trace", id: t.id! })}
-                    >
-                      <ChartNoAxesColumn />
-                      查看检索排名
-                    </button>
-                  )}
-                </article>
-              ))}
-            </div>
-          </div>
+            <ArrowUp />
+          </button>
         )}
-        <div className="column compose-area">
-          {!busy && (clarify || attendance) && (
-            <div className="follow">
-              {["两江工厂版", "未标工厂的版本"].map((q) => (
-                <button key={q} onClick={() => submit(q)}>
-                  {q}
-                </button>
+      </div>
+    </div>
+  );
+  const empty = !turns.length && !busy;
+  return (
+    <main className="app">
+      {sidebar && (
+        <>
+          <button
+            className="mask"
+            aria-label="收起历史"
+            onClick={() => setSidebar(false)}
+          />
+          <aside>
+            <header>
+              <Brand />
+              <button onClick={() => setSidebar(false)} aria-label="收起侧栏">
+                <PanelLeft />
+              </button>
+            </header>
+            <button className="new" disabled={busy} onClick={() => open()}>
+              <SquarePen />
+              新对话
+            </button>
+            <small>最近对话</small>
+            <nav>
+              {history.map((c) => (
+                <div
+                  key={c.conversation_id}
+                  className={cid === c.conversation_id ? "current" : ""}
+                >
+                  <button
+                    disabled={busy}
+                    onClick={() => open(c.conversation_id)}
+                  >
+                    <MessageSquare size={16} />
+                    <span>{c.title}</span>
+                  </button>
+                  <button
+                    aria-label="管理对话"
+                    disabled={busy}
+                    onClick={() => {
+                      setEdit(c);
+                      setRemove(false);
+                    }}
+                  >
+                    <Ellipsis size={17} />
+                  </button>
+                </div>
               ))}
-            </div>
-          )}
-          <form
-            className="composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              submit(draft);
-            }}
-          >
-            <textarea
-              ref={input}
-              aria-label="输入问题"
-              rows={1}
-              placeholder={
-                empty ? "提问考勤、费用报销等制度问题…" : "继续提问…"
-              }
-              maxLength={2000}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing &&
-                  e.keyCode !== 229
-                ) {
-                  e.preventDefault();
-                  submit(draft);
-                }
-              }}
-            />
-            <div>
-              <small>{draft.length} / 2000</small>
-              <span />
-              <small className="hint">
-                <CornerDownLeft /> 发送 · Shift + Enter 换行
-              </small>
+              {!history.length && <p>发送问题后，对话会保存在这里。</p>}
+              {chat.cursor && (
+                <button onClick={() => chat.refresh(chat.cursor)}>
+                  加载更多
+                </button>
+              )}
+            </nav>
+            <footer>
+              <b>{user.display_name.slice(0, 1)}</b>
+              {user.display_name}
               <button
-                aria-label="发送"
-                className="primary"
-                disabled={!draft.trim() || busy}
+                aria-label="退出登录"
+                title="退出登录"
+                disabled={busy}
+                onClick={() => api.logout().then(onLogout).catch(chat.fail)}
               >
-                <ArrowUp />
+                <LogOut />
+              </button>
+            </footer>
+          </aside>
+        </>
+      )}
+      <section className="workspace">
+        <header>
+          {!sidebar && (
+            <button onClick={() => setSidebar(true)} aria-label="展开侧栏">
+              <PanelLeft />
+            </button>
+          )}
+          <span>{title || "企业知识问答"}</span>
+          <button
+            aria-label="新对话"
+            title="新对话"
+            disabled={busy}
+            onClick={() => open()}
+          >
+            <SquarePen />
+          </button>
+        </header>
+        {empty ? (
+          <div className="welcome column">
+            <div className="greeting">
+              <Mark size={48} />
+              <h1>今天想了解什么？</h1>
+            </div>
+            {composer}
+            <div className="suggest">
+              <button onClick={() => ask("考勤手册表 1 的申请时限是多久？")}>
+                <Clock3 />
+                考勤手册表 1 的申请时限是多久？
+                <ArrowUpRight />
+              </button>
+              <button onClick={() => ask("报销指引表 1 的申请由谁负责？")}>
+                <Wallet />
+                报销指引表 1 的申请由谁负责？
+                <ArrowUpRight />
               </button>
             </div>
-          </form>
-          {empty && (
-            <section className="samples">
-              <div>
-                <strong>试试这样问</strong>
-                <button onClick={() => setPage(1 - page)}>
-                  <RefreshCw />
-                  换一组
+          </div>
+        ) : (
+          <>
+            <div className="scroll">
+              <div className="column" aria-live="polite">
+                {loading && <small>正在读取对话…</small>}
+                {turns.map((t, i) => (
+                  <article key={t.turn_id}>
+                    <div className="question">{t.question}</div>
+                    {t.parts.map((p) => (
+                      <Answer
+                        part={p}
+                        key={p.part_no}
+                        ask={ask}
+                        active={i === turns.length - 1 && !busy}
+                      />
+                    ))}
+                  </article>
+                ))}
+                {pending && (
+                  <article>
+                    <div className="question">{pending}</div>
+                    {chat.verified.length ? (
+                      chat.verified.map((p) => (
+                        <Answer
+                          part={p}
+                          key={p.part_no}
+                          active={false}
+                          ask={ask}
+                        />
+                      ))
+                    ) : (
+                      <div className="answer waiting">
+                        <Mark size={30} />
+                        正在核对资料…
+                      </div>
+                    )}
+                  </article>
+                )}
+                <div ref={end} />
+              </div>
+            </div>
+            <div className="column">{composer}</div>
+          </>
+        )}
+        {chat.error && (
+          <div className="notice" role="alert">
+            {chat.error}
+            {chat.retry && (
+              <button
+                onClick={() => ask(chat.retry!.request.question, chat.retry)}
+              >
+                重试
+              </button>
+            )}
+          </div>
+        )}
+        <small className="hint">回答仅供参考，请以引用原文为准</small>
+      </section>
+      {edit && (
+        <Dialog
+          title={remove ? "删除对话？" : "管理对话"}
+          close={() => setEdit(undefined)}
+        >
+          {remove ? (
+            <>
+              <p>删除后无法恢复这段对话和引用。</p>
+              <div className="actions">
+                <button onClick={() => setRemove(false)}>
+                  <X />
+                  取消
+                </button>
+                <button
+                  className="danger"
+                  disabled={saving}
+                  onClick={() => modify("")}
+                >
+                  确认删除
                 </button>
               </div>
-              {samples.slice(page * 3, page * 3 + 3).map(([Icon, q]) => (
-                <button key={q} onClick={() => submit(q)}>
-                  <Icon />
-                  <span>{q}</span>
-                  <ArrowUpRight />
+            </>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void modify(String(new FormData(e.currentTarget).get("name")));
+              }}
+            >
+              <label htmlFor="rename">对话名称</label>
+              <input
+                id="rename"
+                name="name"
+                required
+                maxLength={80}
+                pattern=".*\S.*"
+                defaultValue={edit.title}
+              />
+              <div className="actions">
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => setRemove(true)}
+                >
+                  <Trash2 />
+                  删除
                 </button>
-              ))}
-            </section>
+                <button className="primary" disabled={saving}>
+                  <Pencil />
+                  保存
+                </button>
+              </div>
+            </form>
           )}
-        </div>
-        <footer>
-          <ShieldCheck />
-          回答仅基于你有权查看的资料，请以原文为准。
-        </footer>
-        {lookup && visible && (
-          <Evidence lookup={lookup} close={() => setLookup(undefined)} />
-        )}
-      </main>
-    </div>
+        </Dialog>
+      )}
+    </main>
   );
 }

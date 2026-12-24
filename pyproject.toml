@@ -1,35 +1,16 @@
 [project]
-name = "fde-test"
+name = "enterprise-knowledge"
 version = "0.1.0"
-requires-python = ">=3.14"
+requires-python = ">=3.12,<3.15"
 dependencies = [
-    "argon2-cffi>=23.1,<26",
-    "fastapi>=0.120,<1",
-    "fastapi-cli>=0.0.35",
-    "httpx>=0.28,<1",
-    "jieba==0.42.1",
-    "langchain-core>=1.2,<2",
-    "langchain-classic>=1,<2",
-    "langchain-community>=0.4,<1",
-    "langsmith>=0.4,<1",
-    "pydantic>=2,<3",
-    "python-dotenv>=1,<2",
-    "python-docx>=1.2,<2",
-    "python-multipart>=0.0.20",
-    "rank-bm25==0.2.2",
-    "setuptools<81",
-    "uvicorn>=0.35,<1",
+ "fastapi>=0.119,<1","uvicorn>=0.35","pydantic-settings>=2.10","sqlalchemy>=2,<3",
+ "aiosqlite","lxml","openai","langchain-core>=1,<2","python-docx>=1.2","langgraph>=1,<2","langgraph-checkpoint-sqlite>=3,<4",
+ "langchain-deepseek>=1,<2","rank-bm25>=0.2.2","anyio>=4","pwdlib[argon2]>=0.2"
 ]
-
-[project.optional-dependencies]
-cloud = [
-    "chromadb>=1.3,<2",
-    "langchain-openai>=1.1,<2",
-    "langchain-deepseek>=1,<2",
-]
-
 [dependency-groups]
-browser = ["playwright>=1,<2"]
-
-[tool.fastapi]
-entrypoint = "backend.main:app"
+dev = ["pytest","httpx","ruff","jsonschema"]
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+[tool.ruff]
+line-length = 100

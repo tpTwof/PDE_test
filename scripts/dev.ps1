@@ -1,12 +1,19 @@
-param([switch]$Cloud)
-
+param([int]$Port = 8060, [switch]$Setup)
 $ErrorActionPreference = 'Stop'
-Push-Location (Split-Path -Parent $PSScriptRoot)
-try {
-    $options = @('run', '--locked')
-    if ($Cloud) { $options += @('--extra', 'cloud') }
-    uv @options fastapi dev
-    if ($LASTEXITCODE -ne 0) { throw "FastAPI exited with code $LASTEXITCODE" }
-} finally {
-    Pop-Location
+Set-Location (Split-Path -Parent $PSScriptRoot)
+$env:UV_PROJECT_ENVIRONMENT = '.p1-venv'
+$env:UV_CACHE_DIR = Join-Path $PWD '.uv-cache'
+$env:PYTHONUTF8 = '1'
+if ($Setup) {
+    uv sync --locked
+    if ($LASTEXITCODE) { throw 'uv sync failed' }
+    .\.p1-venv\Scripts\python.exe -m backend.knowledge_base.ingestion
+    if ($LASTEXITCODE) { throw 'DOCX import failed' }
+    npm.cmd --prefix frontend ci --cache .npm-cache --no-audit --no-fund
+    if ($LASTEXITCODE) { throw 'npm ci failed' }
+    npm.cmd --prefix frontend run generate
+    if ($LASTEXITCODE) { throw 'contract generation failed' }
+    npm.cmd --prefix frontend run build
+    if ($LASTEXITCODE) { throw 'frontend build failed' }
 }
+.\.p1-venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port $Port

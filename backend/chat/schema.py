@@ -1,0 +1,72 @@
+from typing import Annotated, Literal
+
+from pydantic import Field, PositiveInt, StringConstraints, field_validator
+
+from backend.core.schema import ID, Schema
+from backend.knowledge_base.schema import EvidenceRef, RetrievalHit
+
+Intent = Literal[
+    "lookup", "explain", "compare", "personal_status", "action_request", "unsupported", "unclear"
+]
+
+
+class ChatRequest(Schema):
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+    conversation_id: ID | None = None
+
+    @field_validator("conversation_id")
+    @classmethod
+    def reject_null(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError()
+        return value
+
+
+class QueryConstraints(Schema):
+    document_no: str | None = None
+    version: str | None = None
+    factory: str | None = None
+    chapter: str | None = None
+    stage: str | None = None
+    table_no: PositiveInt | None = None
+    row_no: PositiveInt | None = None
+
+
+class ConfirmedContext(Schema):
+    topic: str
+    constraints: QueryConstraints
+    refs: list[EvidenceRef]
+
+
+class Subquery(Schema):
+    part_no: PositiveInt = 1
+    text: str
+    intent: Intent
+    kb_ids: list[ID]
+    constraints: QueryConstraints
+
+
+class EvidenceDecision(Schema):
+    part_no: PositiveInt = 1
+    outcome: Literal["sufficient", "clarify", "no_evidence", "unsupported"]
+    refs: list[EvidenceRef] = Field(default_factory=list)
+    prompt: str | None = None
+
+
+class AnswerPartTrace(Schema):
+    part_no: PositiveInt = 1
+    kb_ids: list[ID]
+    intent: Intent
+    hits: list[RetrievalHit]
+    elapsed_ms: int = Field(ge=0)
+
+
+class IntentResult(Schema):
+    intent: Intent
+    kb_ids: list[ID]
+
+
+class QuoteResult(Schema):
+    quote: str = Field(min_length=1, max_length=2000)

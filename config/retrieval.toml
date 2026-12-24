@@ -1,8 +1,0 @@
-# 每个通道的候选数量和融合参数
-top_k = 10
-rrf_k = 60
-evidence_limit = 3
-
-[generation]
-temperature = 0
-max_retries = 0
