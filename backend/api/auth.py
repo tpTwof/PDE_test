@@ -1,33 +1,11 @@
-from typing import Annotated
+from fastapi import APIRouter, Request, Response
 
-from fastapi import APIRouter, Depends, Request, Response
-
+from backend.api.dependencies import Session, is_local
 from backend.api.schemas import Login, Register
 from backend.config import BASE, secure
-from backend.domain.errors import require
 from backend.services import auth
 
 api = APIRouter()
-
-
-def session(req: Request):
-    return auth.current(req.cookies.get("sid"))
-
-
-Session = Annotated[dict, Depends(session)]
-
-
-def admin(s: Session):
-    require("maintain" in s["user"]["permissions"], 403)
-    return s
-
-
-def is_local(req):
-    return bool(
-        req.client
-        and req.client.host in ("127.0.0.1", "::1", "testclient")
-        and req.url.hostname in ("localhost", "127.0.0.1", "testserver")
-    )
 
 
 def signed_in(res, sid, user):

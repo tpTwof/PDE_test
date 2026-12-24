@@ -1,0 +1,145 @@
+.auth-page {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: 52% 1fr;
+  background: white;
+}
+.scene {
+  position: relative;
+  overflow: hidden;
+  background: #def1f6;
+  isolation: isolate;
+  color: #10384b;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(35px, 4vw, 85px) 0 0 10%;
+}
+.scene img {
+  position: absolute;
+  width: 100%;
+  height: auto;
+  bottom: 0;
+  left: 0;
+  z-index: -1;
+  user-select: none;
+  max-height: 85%;
+  object-fit: fill;
+  object-position: center bottom;
+}
+.headline {
+  margin-top: clamp(32px, 8vh, 135px);
+}
+.headline h1 {
+  font-size: clamp(38px, 3.8vw, 82px);
+  font-weight: 700;
+  letter-spacing: 0.015em;
+}
+.headline p {
+  margin-top: 16px;
+  font-size: clamp(16px, 1.3vw, 26px);
+  color: #345b6a;
+}
+.access {
+  display: grid;
+  position: relative;
+  place-items: center;
+  padding: 64px 8% 94px;
+}
+.account {
+  width: min(100%, 395px);
+}
+.account h2 {
+  font-size: 32px;
+}
+.account > p {
+  margin-top: 8px;
+}
+.account form {
+  margin-top: 32px;
+  display: grid;
+  gap: 19px;
+}
+.account .input {
+  height: 50px;
+  font-size: 15px;
+}
+.submit {
+  height: 50px;
+  margin-top: 8px;
+  font-size: 16px;
+  position: relative;
+}
+.submit svg {
+  position: absolute;
+  right: 20px;
+}
+.switch {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dim);
+  font-size: 14px;
+}
+.switch button {
+  color: var(--blue);
+  padding: 4px;
+}
+.demo {
+  margin-top: 36px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--dim);
+}
+.demo > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.demo > div:first-child {
+  margin-bottom: 16px;
+  gap: 16px;
+}
+.demo > div:first-child:before,
+.demo > div:first-child:after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.demo button {
+  flex: 1;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  font-size: 14px;
+  color: #334e61;
+  padding: 9px 3px;
+  font-weight: 500;
+}
+.demo button.chosen {
+  color: var(--blue);
+  background: var(--light);
+  border-color: #83b9be;
+}
+.privacy,
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #6b8190;
+  font-size: 13px;
+}
+.privacy {
+  position: absolute;
+  bottom: 28px;
+}
+.privacy svg,
+footer svg,
+.hint svg,
+.trace svg,
+.samples button svg,
+.row-controls svg {
+  width: 16px;
+  height: 16px;
+}

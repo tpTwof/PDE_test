@@ -1,0 +1,134 @@
+.admin {
+  padding: 32px clamp(18px, 4vw, 90px);
+  overflow: auto;
+  flex: 1;
+}
+.admin-head,
+.filters,
+.row-controls,
+.buttons,
+aside form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.admin-head {
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+.admin h1 {
+  font-size: 26px;
+}
+.admin-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 285px;
+  gap: 22px;
+  align-items: start;
+}
+.library,
+aside {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+.library .scroll {
+  max-height: calc(100dvh - 295px);
+}
+.library th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.library p {
+  padding: 0 18px;
+}
+.filters {
+  padding: 18px;
+}
+.filters select {
+  width: auto;
+  flex-shrink: 0;
+  min-width: 120px;
+}
+.filters .input {
+  min-width: 0;
+}
+.tag {
+  background: #eef1f4;
+  color: #536671;
+  font-size: 13px;
+  padding: 4px 9px;
+  border-radius: 8px;
+}
+.tag.active {
+  color: var(--blue);
+  background: var(--light);
+}
+.tag.pending {
+  background: #fff5da;
+  color: #835716;
+}
+.row-controls {
+  gap: 4px;
+}
+.row-controls button {
+  font-size: 13px;
+  color: var(--blue);
+  padding: 5px;
+}
+.row-controls button + button {
+  color: #915043;
+}
+aside {
+  padding: 20px;
+}
+aside > button {
+  width: 100%;
+  margin-bottom: 10px;
+}
+aside h3:not(:first-child) {
+  border-top: 1px solid var(--line);
+  margin: 14px 0;
+  padding-top: 21px;
+}
+.task {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 16px;
+  font-size: 14px;
+}
+.task small {
+  display: block;
+}
+.modal-content form {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.buttons {
+  justify-content: flex-end;
+}
+fieldset {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin: 0;
+}
+legend {
+  font-weight: 600;
+}
+fieldset label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 5px 0;
+  font-weight: 400;
+}
+input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--blue);
+  margin: 0;
+}

@@ -4,9 +4,10 @@ from contextlib import aclosing
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from backend.api.auth import Session
+from backend.api.dependencies import Session
 from backend.api.schemas import Question, Rename
-from backend.services import chat as conversations
+from backend.services import conversation as conversations
+from backend.services.chat import begin
 
 api = APIRouter()
 
@@ -47,9 +48,7 @@ def event(key, data):
 
 @api.post("/chat/stream")
 async def chat(data: Question, req: Request, s: Session):
-    events = conversations.begin(
-        data.question, data.conversation_id, req.cookies["sid"], s
-    )
+    events = begin(data.question, data.conversation_id, req.cookies["sid"], s)
 
     async def stream():
         async with aclosing(events):

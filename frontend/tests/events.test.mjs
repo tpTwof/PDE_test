@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readEvents } from "../src/api.ts";
+import { readEvents } from "../src/api/stream.ts";
 
 function stream(text, chunkSize = 1) {
   const bytes = new TextEncoder().encode(text);

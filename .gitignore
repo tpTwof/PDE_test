@@ -15,3 +15,6 @@ __pycache__/
 *.key
 比赛知识库/
 比赛知识库.zip
+
+knowledge/
+tests/outputs/

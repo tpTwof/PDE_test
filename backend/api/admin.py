@@ -1,10 +1,11 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, Request, UploadFile
 
-from backend.api.auth import admin
+from backend.api.dependencies import admin
 from backend.api.schemas import Policy, Rebuild
 from backend.domain.documents import DEPTS
 from backend.domain.errors import require
 from backend.services import documents as service
+from backend.services import indexing
 
 api = APIRouter(dependencies=[Depends(admin)])
 
@@ -45,7 +46,7 @@ async def upload(
 
 @api.post("/admin/rebuild", status_code=202)
 async def rebuild(data: Rebuild, tasks: BackgroundTasks):
-    return service.rebuild(data.department, tasks.add_task)
+    return indexing.rebuild(data.department, tasks.add_task)
 
 
 @api.get("/admin/jobs/{job_id}")

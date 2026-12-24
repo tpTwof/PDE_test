@@ -1,0 +1,203 @@
+@media (min-aspect-ratio: 17/9) and (min-width: 901px) {
+  .scene img {
+    max-height: 72%;
+  }
+  .headline {
+    margin-top: 6vh;
+  }
+}
+@media (max-width: 1100px) {
+  .admin-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scene {
+    padding-left: 8%;
+  }
+  .auth-page {
+    grid-template-columns: 48% 1fr;
+  }
+  .access {
+    padding-inline: 6%;
+  }
+  nav {
+    margin-left: 0;
+  }
+}
+@media (max-width: 900px) {
+  .product {
+    display: none;
+  }
+  .top {
+    gap: 12px;
+  }
+  .demo button {
+    font-size: 13px;
+  }
+  .scene {
+    padding-left: 6%;
+  }
+  .headline h1 {
+    font-size: 32px;
+  }
+  .headline p {
+    font-size: 14px;
+  }
+}
+@media (max-width: 740px) {
+  .auth-page {
+    display: flex;
+    flex-direction: column;
+  }
+  .scene {
+    min-height: 155px;
+    height: 21dvh;
+    max-height: 230px;
+    padding: 20px 6%;
+    background: #def1f6;
+  }
+  .scene img {
+    width: 72%;
+    max-height: none;
+    bottom: -6vw;
+    mask-image: linear-gradient(90deg, transparent 12%, #000 49%);
+    left: auto;
+    right: 0;
+  }
+  .headline {
+    margin-top: 14px;
+  }
+  .headline h1 {
+    font-size: clamp(20px, 5.5vw, 24px);
+  }
+  .headline p {
+    display: none;
+  }
+  .brand {
+    font-size: 17px;
+    gap: 5px;
+  }
+  .brand .mark {
+    width: 29px;
+    height: 25px;
+  }
+  .access {
+    flex: 1;
+    padding: 30px 6% 65px;
+  }
+  .account h2 {
+    font-size: 26px;
+  }
+  .account form {
+    margin-top: 21px;
+    gap: 13px;
+  }
+  .account .input {
+    height: 46px;
+  }
+  .demo {
+    margin-top: 22px;
+  }
+  .demo > div {
+    gap: 5px;
+  }
+  .privacy {
+    bottom: 15px;
+  }
+  .top {
+    padding: 12px 16px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .identity {
+    gap: 6px;
+  }
+  .identity strong {
+    max-width: 92px;
+  }
+  nav {
+    order: 5;
+    width: 100%;
+    margin-top: 4px;
+  }
+  nav button {
+    flex: 1;
+  }
+  .column {
+    width: calc(100% - 30px);
+  }
+  .welcome {
+    margin-bottom: 24px;
+    padding-top: 26px;
+  }
+  .welcome p {
+    font-size: 14px;
+  }
+  .samples {
+    margin: 17px 0 0;
+  }
+  .samples > button {
+    gap: 9px;
+    padding-block: 10px;
+  }
+  .hint,
+  .source .read {
+    display: none;
+  }
+  footer {
+    font-size: 12px;
+    text-align: center;
+  }
+  .composer {
+    padding: 13px;
+  }
+  .composer textarea {
+    font-size: 16px;
+  }
+  .empty textarea {
+    min-height: 52px;
+  }
+  .source {
+    padding: 12px;
+    gap: 9px;
+  }
+  .reply,
+  .question {
+    font-size: 15px;
+  }
+  .question {
+    max-width: 94%;
+  }
+  .admin {
+    padding: 18px 14px;
+  }
+  .admin h1 {
+    font-size: 22px;
+  }
+  .filters {
+    flex-wrap: wrap;
+    padding: 12px;
+  }
+  .filters select {
+    flex: 1;
+    min-width: 0;
+    padding: 0 3px;
+    font-size: 13px;
+  }
+  .filters .input {
+    flex-basis: 100%;
+  }
+  .modal-content {
+    padding: 17px;
+  }
+  .modal-head {
+    padding: 12px 17px;
+  }
+  .library .scroll {
+    max-height: 50dvh;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

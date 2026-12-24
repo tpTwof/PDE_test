@@ -1,14 +1,13 @@
 import asyncio
-import os
 import secrets
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from backend.config import accounts, secure
+from backend.config import accounts, secure, settings
 from backend.domain.documents import uid
 from backend.domain.errors import require
-from backend.infra import accounts as credentials
+from backend.infra.database import accounts as credentials
 
 sessions = {}
 workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="credentials")
@@ -41,7 +40,7 @@ def logout(sid):
 async def register(username, password, invite_code, previous_sid, local):
     username = username.lower()
     require(not username.startswith("demo_") and password.strip(), 422)
-    invite = os.getenv("KB_INVITE_CODE", "").strip()
+    invite = settings.invite_code()
     if invite:
         require(
             secrets.compare_digest(invite.encode(), invite_code.strip().encode()), 403
@@ -65,7 +64,7 @@ async def authenticate(username, provided, previous_sid, local):
         require(valid, 401)
         return issue_session(username, previous_sid)
     name = username.removeprefix("demo_")
-    password = os.getenv("KB_PASSWORD_" + name.upper(), "") if name in accounts else ""
+    password = settings.demo_password(name)
     if not secure and not password and name in accounts and local:
         password = "Yuxing2026!"
     require(
