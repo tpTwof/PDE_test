@@ -20,6 +20,13 @@
 
 问答由 [API](backend/api/chat.py) 接收，经[会话流程](backend/services/chat.py)和[拆问规则](backend/domain/query.py)进入[回答生成](backend/services/rag/generation.py)。检索只使用有权读取的文档，支持本地关键词检索以及可选的向量检索。路由负责将回答事件编码为 SSE。
 
+### LangChain 问答流程
+
+- 关键词检索使用 LangChain `BM25Retriever` 和 jieba，根据授权范围构建语料，保留流程表词权重、稳定排序和正分过滤。
+- `RunnableParallel` 并行执行关键词和向量分支。`EnsembleRetriever` 按片段 ID 做加权 RRF，原文相同但来源不同的片段分别保留。检索通道、原始名次和融合分数可在有权限的账号中查看。
+- 向量分支使用 LangChain `OpenAIEmbeddings` 调用**百炼的兼容端点**，只需要百炼密钥。项目的 `Embeddings` 适配器负责脱敏和向量校验。Chroma 保留原生读写接口，以复用已有索引、批次过滤和授权控制。
+- 允许生成时，说明类问题走 `ChatPromptTemplate | ChatDeepSeek | StrOutputParser`。只接受原文中连续出现的内容。流程表仍由本地规则抽取。检索与生成均禁用 LangSmith 追踪。
+
 ## 在 Windows 上运行
 
 ### 首次安装
@@ -96,6 +103,8 @@ uv run --locked python -X utf8 -m unittest discover
 ```
 
 第一项针对未改动的初始库生成 tests/outputs/results.json，含标准证据、答案、排名、耗时。第二项在临时库测试鉴权、替换、撤回与模型故障。第三项在进程内测首个 SSE 回答片段耗时。第四项检查依赖方向和接口路径、方法及注册流程。默认本地配置即可复测。详见[评测报告](docs/reports/评测报告.md)和[接口契约](docs/api/接口文档.md)。
+
+安装云端依赖后可运行 `uv run --locked --extra cloud python -m unittest tests.integration.test_langchain`。测试在内存中创建 Chroma 集合，模拟百炼 SDK 与 DeepSeek 返回结果，无需配置真实密钥。
 
 ### React 验证
 

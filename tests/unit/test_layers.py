@@ -44,6 +44,7 @@ class ArchitectureTests(unittest.TestCase):
                                         "httpx",
                                         "chromadb",
                                         "langchain_deepseek",
+                                        "langchain_openai",
                                     },
                                 )
 

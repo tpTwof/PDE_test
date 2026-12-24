@@ -4,10 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import jieba
+from langchain_classic.retrievers.ensemble import EnsembleRetriever
+from langchain_community.retrievers.bm25 import BM25Retriever
+from langchain_core.documents import Document
+from langchain_core.runnables import RunnableLambda, RunnableParallel
+from langsmith import tracing_context
 from rank_bm25 import BM25Okapi
 
 from backend.config import settings
-from backend.config.business import TOP_K
+from backend.config.business import RRF_K, TOP_K
 from backend.domain.documents import cid
 from backend.infra.database.documents import chunks
 from backend.infra.vectorstore import chroma
@@ -34,22 +39,29 @@ def terms(key):
     return result
 
 
-def keyword(keys, words):
-    corpus = [row for key in keys for row in terms(key)]
-    scores = BM25Okapi(corpus).get_scores(words)
-    return [i for i in scores.argsort(kind="stable")[::-1][:TOP_K] if scores[i] > 0]
+class PositiveBM25(BM25Okapi):
+    """Keep the original tie order and omit zero-score matches."""
+
+    def get_top_n(self, query, documents, n=5):
+        scores = self.get_scores(query)
+        return [
+            documents[i]
+            for i in scores.argsort(kind="stable")[::-1][:n]
+            if scores[i] > 0
+        ]
 
 
-def rank(q, selected, words):
-    keys = [d["document_id"] for d in selected]
-    entries = {
-        cid(d, i): (d, r)
-        for d in selected
-        for i, r in enumerate(chunks[d["document_id"]])
-    }
-    job = pool.submit(keyword, keys, words)
-    vec = []
-    reasons = []
+def keyword_retriever(selected, entries, words):
+    corpus = [row for d in selected for row in terms(d["document_id"])]
+    return BM25Retriever(
+        vectorizer=PositiveBM25(corpus),
+        docs=list(entries.values()),
+        preprocess_func=lambda _: words,
+        k=TOP_K,
+    )
+
+
+def vector_hits(q, selected, entries, reasons):
     if not settings.embedding_enabled() or not all(
         d["published"]["allow_embedding"] for d in selected
     ):
@@ -58,20 +70,45 @@ def rank(q, selected, words):
         reasons.append("index_unavailable")
     else:
         try:
-            vec = pool.submit(chroma.vector, q, selected).result(timeout=8)
-            if not vec or not set(vec) <= entries.keys():
+            ids = pool.submit(chroma.vector, q, selected).result(timeout=8)
+            if not ids or len(set(ids)) != len(ids):
                 raise ValueError()
-        except Exception as e:  # noqa: BLE001 - isolate provider/job failures without logging sensitive payloads
+            # Resolve only IDs in this request's authorized document snapshot.
+            return [entries[key] for key in ids]
+        except Exception as e:  # noqa: BLE001 - provider errors fall back to local search
             logging.getLogger(__name__).warning("vector failed (%s)", type(e).__name__)
-            vec = []
             reasons.append(
                 "embedding_timeout"
                 if "Timeout" in type(e).__name__
                 else "index_unavailable"
             )
-    ids = list(entries)
-    ordered = fuse([ids[i] for i in job.result()], vec)
-    return entries, ordered, reasons
+    return []
+
+
+def rank(q, selected, words):
+    entries = {
+        cid(d, i): (d, r)
+        for d in selected
+        for i, r in enumerate(chunks[d["document_id"]])
+    }
+    docs = {
+        key: Document(page_content=row["original"], metadata={"chunk_id": key})
+        for key, (_, row) in entries.items()
+    }
+    reasons = []
+    keyword = RunnableLambda(
+        lambda query: keyword_retriever(selected, docs, words).invoke(query)
+    )
+    vector = RunnableLambda(lambda query: vector_hits(query, selected, docs, reasons))
+    ensemble = EnsembleRetriever(
+        retrievers=[keyword, vector], weights=[1.0, 1.0], c=RRF_K, id_key="chunk_id"
+    )
+    # Keep both channel lists for the authorized trace endpoint.
+    branches = RunnableParallel(bm25_rank=keyword, vector_rank=vector)
+    chain = branches | RunnableLambda(lambda results: fuse(ensemble, results))
+    with tracing_context(enabled=False):
+        hits = chain.invoke(q)
+    return entries, hits, reasons
 
 
 def initialize():

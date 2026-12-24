@@ -5,8 +5,10 @@ from backend.infra.llm.prompts import EXTRACT_MESSAGES
 
 
 def generate(q, row):
+    from langchain_core.output_parsers import StrOutputParser
     from langchain_core.prompts import ChatPromptTemplate
     from langchain_deepseek import ChatDeepSeek
+    from langsmith import tracing_context
 
     prompt = ChatPromptTemplate.from_messages(EXTRACT_MESSAGES)
     llm = ChatDeepSeek(
@@ -15,7 +17,7 @@ def generate(q, row):
         timeout=settings.DEEPSEEK_TIMEOUT,
         **GENERATION,
     )
-    answer = "".join(
-        t.content for t in (prompt | llm).stream({"q": redact(q), "text": redact(row)})
-    ).strip()
+    chain = prompt | llm | StrOutputParser()
+    with tracing_context(enabled=False):
+        answer = "".join(chain.stream({"q": redact(q), "text": redact(row)})).strip()
     return answer if answer and answer in row else None

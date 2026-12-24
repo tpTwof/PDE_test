@@ -1,17 +1,22 @@
-from backend.config.business import EVIDENCE_LIMIT, RRF_K
+from backend.config.business import EVIDENCE_LIMIT
 
 
-def fuse(keyword_hits, vector_hits):
+def fuse(ensemble, results):
+    channels = ("bm25_rank", "vector_rank")
+    lists = [results[name] for name in channels]
+    ordered = ensemble.weighted_reciprocal_rank(lists)
     hits = {}
-    for channel, results in [
-        ("bm25_rank", keyword_hits),
-        ("vector_rank", vector_hits),
-    ]:
-        for i, k in enumerate(results, 1):
-            h = hits.setdefault(k, {"chunk_id": k, "rrf": 0.0, "cited": False})
-            h[channel] = i
-            h["rrf"] += 1 / (RRF_K + i)
-    ordered = sorted(hits.values(), key=lambda h: -h["rrf"])
-    for i, h in enumerate(ordered[:EVIDENCE_LIMIT], 1):
-        h["fused_rank"] = i
-    return ordered
+    for i, doc in enumerate(ordered, 1):
+        key = doc.metadata["chunk_id"]
+        hit = {"chunk_id": key, "rrf": 0.0, "cited": False}
+        if i <= EVIDENCE_LIMIT:
+            hit["fused_rank"] = i
+        hits[key] = hit
+    # EnsembleRetriever returns ordered documents without scores. Expose the
+    # contributions for the existing trace API without sorting a second time.
+    for name, weight, docs in zip(channels, ensemble.weights, lists, strict=True):
+        for rank, doc in enumerate(docs, 1):
+            hit = hits[doc.metadata["chunk_id"]]
+            hit[name] = rank
+            hit["rrf"] += weight / (ensemble.c + rank)
+    return list(hits.values())

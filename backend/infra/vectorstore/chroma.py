@@ -6,7 +6,7 @@ from backend.config.paths import CHROMA
 from backend.config.settings import embedding_enabled
 from backend.domain.documents import cid
 from backend.infra.database.documents import LOCK, chunks
-from backend.infra.embedding.dashscope import embed
+from backend.infra.embedding.dashscope import embeddings
 
 
 @lru_cache
@@ -45,7 +45,7 @@ def build(d, valid, previous=None):
         with LOCK:
             if not valid():
                 raise ValueError()
-        vs = embed([r["search"] for r in group])
+        vs = embeddings.embed_documents([r["search"] for r in group])
         col.upsert(
             ids=[cid(d, start + j) for j in range(len(group))],
             embeddings=vs,
@@ -55,7 +55,7 @@ def build(d, valid, previous=None):
 
 
 def vector(q, pool):
-    v = embed([q])[0]
+    v = embeddings.embed_query(q)
     scores = []
     for dep in {d["department"] for d in pool}:
         group = [d for d in pool if d["department"] == dep]
