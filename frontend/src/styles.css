@@ -677,6 +677,47 @@ article {
   border-radius: 22px;
   padding: 6px 16px;
 }
+.citations {
+  margin-top: 12px;
+}
+.citationsToggle {
+  height: 34px;
+  padding: 0 12px;
+  gap: 7px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #fbfdfc;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    background 0.16s,
+    border-color 0.16s,
+    color 0.16s;
+}
+.citationsToggle:hover,
+.citationsToggle.open {
+  background: var(--light);
+  border-color: #9ec8b7;
+}
+.citationsToggle svg {
+  width: 15px;
+  height: 15px;
+}
+.citationsChevron {
+  transition: transform 0.2s ease;
+}
+.citationsToggle.open .citationsChevron {
+  transform: rotate(180deg);
+}
+.citationsList {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  animation: open 0.16s ease-out;
+}
 .citation {
   margin-top: 12px;
   border: 1px solid var(--line);
@@ -691,6 +732,9 @@ article {
     background 0.16s,
     border-color 0.16s,
     box-shadow 0.16s;
+}
+.citationsList .citation {
+  margin-top: 0;
 }
 .citation:hover {
   background: #f2f9f6;

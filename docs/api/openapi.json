@@ -3009,7 +3009,8 @@
               "clarify",
               "no_evidence",
               "unsupported",
-              "evidence_only"
+              "evidence_only",
+              "direct_reply"
             ]
           },
           "text": {
@@ -3304,6 +3305,9 @@
               "lookup",
               "explain",
               "compare",
+              "greeting",
+              "chitchat",
+              "capability",
               "personal_status",
               "action_request",
               "unsupported",

@@ -38,6 +38,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 __all__ = [
     "bases_for_document",
+    "citation_metadata",
     "fuse_rankings",
     "list_visible_bases",
     "list_visible_documents",
@@ -84,6 +85,9 @@ def bases_for_document(context: RequestContext, document_no: str) -> list[str]:
 
 def verify_access(context: RequestContext, refs: list[EvidenceRef], purpose: AccessPurpose) -> None:
     repository.verify_refs(context, refs, purpose)
+
+
+citation_metadata = repository.citation_metadata
 
 
 def read_evidence(context: RequestContext, ref: EvidenceRef) -> tuple[DocumentVersion, Evidence]:

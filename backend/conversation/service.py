@@ -1,3 +1,6 @@
+import asyncio
+
+from anyio import to_thread
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 
@@ -56,18 +59,35 @@ def preview_citation(context: RequestContext, citation_id: str) -> CitationPrevi
         return CitationPreview(citation=citation, original=evidence.original)
 
 
+def _citations(
+    context: RequestContext, turn_ids: list[str]
+) -> dict[tuple[str, int], list[Citation]]:
+    links = repo.links(turn_ids)
+    refs = [EvidenceRef(**link.ref) for link in links]
+    metadata = knowledge.citation_metadata(context, refs)
+    result: dict[tuple[str, int], list[Citation]] = {}
+    for link, ref in zip(links, refs, strict=True):
+        doc, location = metadata[ref.evidence_id]
+        result.setdefault((link.turn_id, link.part_no), []).append(
+            Citation(
+                **doc.model_dump(include=set(DocumentInfo.model_fields)),
+                citation_id=link.citation_id,
+                location=location,
+            )
+        )
+    return result
+
+
 def assemble(
-    context: RequestContext, row: repo.Record, question: str, result: ChatGraphResult
+    citations: dict[tuple[str, int], list[Citation]],
+    row: repo.Record,
+    question: str,
+    result: ChatGraphResult,
 ) -> Turn:
-    links = repo.links(row.turn_id)
     parts = [
         AnswerPart(
             **p.model_dump(exclude={"refs"}),
-            citations=[
-                preview_citation(context, link.citation_id).citation
-                for link in links
-                if link.part_no == p.part_no
-            ],
+            citations=citations.get((row.turn_id, p.part_no), []),
         )
         for p in result.parts
     ]
@@ -92,24 +112,38 @@ def commit_turn(
         authorize(context, reservation.conversation_id)
         knowledge.verify_access(context, refs, "read")
         row = repo.save_turn(reservation, result, checkpoint_id, refs)
-        return assemble(context, row, reservation.question, result)
+        return assemble(_citations(context, [row.turn_id]), row, reservation.question, result)
 
 
 def list_conversations(
     context: RequestContext, limit: int, cursor: str | None
 ) -> ConversationPageResponse:
     items = []
+    offset = 0
     with database():
-        for thread in repo.threads(context.user.user_id):
-            try:
-                authorize(context, thread.conversation_id)
-            except Failure as err:
-                if err.status == 404:
+        while batch := repo.threads(context.user.user_id, offset, limit + 1):
+            offset += len(batch)
+            refs = repo.history_refs([t.conversation_id for t in batch])
+            for thread in batch:
+                if cursor and thread.conversation_id != cursor:
                     continue
-                raise
-            items.append(Conversation.model_validate(thread))
-    page, next_cursor = paginate(items, [c.conversation_id for c in items], limit, cursor)
-    return ConversationPageResponse(items=page, next_cursor=next_cursor)
+                try:
+                    knowledge.verify_access(context, refs[thread.conversation_id], "read")
+                except Failure as err:
+                    if err.status == 404:
+                        continue
+                    raise
+                if cursor:
+                    cursor = None
+                elif len(items) == limit:
+                    return ConversationPageResponse(
+                        items=items, next_cursor=items[-1].conversation_id
+                    )
+                else:
+                    items.append(Conversation.model_validate(thread))
+    if cursor:
+        raise Failure(422)
+    return ConversationPageResponse(items=items, next_cursor=None)
 
 
 def paginate[T](
@@ -128,38 +162,57 @@ def rename(context: RequestContext, cid: str, title: str) -> Conversation:
         return repo.rename(context.user.user_id, cid, title)
 
 
+def _authorized_record(context: RequestContext, turn_id: str):
+    with database():
+        row = repo.record(context.user.user_id, turn_id)
+        return row, authorize(context, row.conversation_id)
+
+
+def _assemble_page(context, cid, entries):
+    with database():
+        recheck(context)
+        authorize(context, cid)
+        citations = _citations(context, [entry[0].turn_id for entry in entries])
+        return [assemble(citations, *entry) for entry in entries]
+
+
+def _turn_entry(row, state):
+    if state.get("turn_id") != row.turn_id:
+        raise Failure(503)
+    result = ChatGraphResult(turn_id=row.turn_id, parts=state["parts"], traces=state["traces"])
+    question = row.question or (
+        state["messages"][-2].text if len(state.get("messages", [])) >= 2 else ""
+    )
+    return row, question, result
+
+
 class Conversations:
     def __init__(self, graph: CompiledStateGraph) -> None:
         self.graph = graph
 
     async def get_turn(self, context: RequestContext, turn_id: str) -> Turn:
-        row = repo.record(context.user.user_id, turn_id)
-        thread = authorize(context, row.conversation_id)
+        row, thread = await asyncio.to_thread(_authorized_record, context, turn_id)
         snapshot = await self.graph.aget_state(config(thread.thread_id, row.checkpoint_id))
-        state = snapshot.values
-        if state.get("turn_id") != turn_id:
-            raise Failure(503)
-        result = ChatGraphResult(turn_id=turn_id, parts=state["parts"], traces=state["traces"])
-        with database():
-            recheck(context)
-            authorize(context, row.conversation_id)
-            return assemble(context, row, state["messages"][-2].text, result)
+        entry = _turn_entry(row, snapshot.values)
+        return (await asyncio.to_thread(_assemble_page, context, row.conversation_id, [entry]))[0]
 
     async def get_retrieval_trace(
         self, context: RequestContext, turn_id: str
     ) -> RetrievalTraceResponse:
-        row = repo.record(context.user.user_id, turn_id)
-        thread = authorize(context, row.conversation_id)
+        row, thread = await asyncio.to_thread(_authorized_record, context, turn_id)
         snapshot = await self.graph.aget_state(config(thread.thread_id, row.checkpoint_id))
         state = snapshot.values
         if state.get("turn_id") != turn_id:
             raise Failure(503)
-        with database():
-            recheck(context)
-            authorize(context, row.conversation_id)
-            visible_docs = knowledge.list_visible_documents(context)
-            visible_kb_ids = {d.kb_id for d in visible_docs}
-            visible_version_ids = {d.version_id for d in visible_docs}
+
+        def visibility():
+            with database():
+                recheck(context)
+                authorize(context, row.conversation_id)
+                docs = knowledge.list_visible_documents(context)
+                return {d.kb_id for d in docs}, {d.version_id for d in docs}
+
+        visible_kb_ids, visible_version_ids = await asyncio.to_thread(visibility)
         filtered_parts = []
         for trace in state.get("traces", []):
             filtered_parts.append(
@@ -177,42 +230,59 @@ class Conversations:
     async def list_turns(
         self, context: RequestContext, cid: str, limit: int, cursor: str | None
     ) -> TurnPageResponse:
-        repo.owned(context.user.user_id, cid)
-        authorize(context, cid)
-        ids = [r.turn_id for r in repo.records(cid) if r.checkpoint_id]
-        page, next_cursor = paginate(ids, ids, limit, cursor)
-        return TurnPageResponse(
-            items=[await self.get_turn(context, i) for i in page], next_cursor=next_cursor
-        )
+        def read_page():
+            with database():
+                thread = authorize(context, cid)
+                if not thread.checkpoint_id:
+                    raise Failure(404)
+                rows = [r for r in repo.records(cid) if r.checkpoint_id]
+                page, next_cursor = paginate(rows, [r.turn_id for r in rows], limit, cursor)
+                return thread.thread_id, page, next_cursor
+
+        thread_id, page, next_cursor = await asyncio.to_thread(read_page)
+        entries = []
+        for row in page:
+            snapshot = await self.graph.aget_state(config(thread_id, row.checkpoint_id))
+            entries.append(_turn_entry(row, snapshot.values))
+        items = await asyncio.to_thread(_assemble_page, context, cid, entries)
+        return TurnPageResponse(items=items, next_cursor=next_cursor)
 
     async def reserve_turn(
         self, context: RequestContext, request: ChatRequest, idempotency_key: str
     ) -> TurnReservation | Turn:
-        with database(write=True):
-            if request.conversation_id:
-                authorize(context, request.conversation_id)
-            item = repo.reserve_turn(context.user.user_id, request, idempotency_key)
+        def reserve():
+            with database(write=True):
+                recheck(context)
+                if request.conversation_id:
+                    authorize(context, request.conversation_id)
+                return repo.reserve_turn(context.user.user_id, request, idempotency_key)
+
+        # A cancellation must not abandon an in-flight reservation.
+        item = await to_thread.run_sync(reserve)
         if isinstance(item, TurnReservation):
             return item
         return await self.get_turn(context, item.turn_id)
 
     async def cancel_turn(self, reservation: TurnReservation) -> None:
-        if repo.cancel_turn(reservation):
+        if await to_thread.run_sync(repo.cancel_turn, reservation):
             await self.graph.checkpointer.adelete_thread(reservation.thread_id)
 
     async def purge(self, thread: repo.Thread) -> None:
         await self.graph.checkpointer.adelete_thread(thread.thread_id)
-        repo.purge(thread.conversation_id)
+        await to_thread.run_sync(repo.purge, thread.conversation_id)
 
     async def recover(self) -> None:
-        for thread in repo.recover():
+        for thread in await to_thread.run_sync(repo.recover):
             await self.purge(thread)
 
     async def delete(self, context: RequestContext, cid: str) -> None:
-        with database(write=True):
-            authorize(context, cid)
-            thread = repo.mark_deleted(context.user.user_id, cid)
-        await self.purge(thread)
+        def mark():
+            with database(write=True):
+                recheck(context)
+                authorize(context, cid)
+                return repo.mark_deleted(context.user.user_id, cid)
+
+        await self.purge(await to_thread.run_sync(mark))
 
     async def submit_feedback(
         self, context: RequestContext, turn_id: str, body: SubmitFeedbackRequest
@@ -237,8 +307,13 @@ class Conversations:
             item_comment = body.comment if is_single_kb else None
             dispatches.append((kb_id, part_no, vids, summary, item_comment))
 
-        repo.upsert_turn_feedback(
-            context.user.user_id, turn_id, body.rating, body.comment, dispatches
+        await to_thread.run_sync(
+            repo.upsert_turn_feedback,
+            context.user.user_id,
+            turn_id,
+            body.rating,
+            body.comment,
+            dispatches,
         )
 
 

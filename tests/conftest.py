@@ -10,6 +10,11 @@ from fastapi.testclient import TestClient
 _temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ.update(
     DATA_DIR=_temp.name,
+    DATABASE_URL=" ",
+    CHECKPOINTER_URL=" ",
+    SSO_ENABLED="false",
+    ALLOW_PASSWORD_LOGIN="true",
+    ROUTER_LLM_ENABLED="false",
     DEMO_MODE="true",
     ADMIN_PASSWORD="",
     ALLOW_EXTERNAL_QUERY="false",
@@ -41,7 +46,7 @@ def client(server: TestClient) -> TestClient:
 @pytest.fixture()
 def enable_mock_llm(monkeypatch: pytest.MonkeyPatch):
     """Enable external query + document generation flags with a deterministic test LLM double."""
-    from sqlalchemy import update
+    from sqlalchemy import select, update
 
     from backend.chat.nodes import answer, intent
     from backend.core.config import settings
@@ -53,12 +58,19 @@ def enable_mock_llm(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(intent, "structured", mock_structured)
     monkeypatch.setattr(answer, "structured", mock_structured)
     with database(write=True) as db:
+        previous = list(db.execute(select(Version.version_id, Version.can_generate_externally)))
         db.execute(update(Version).values(can_generate_externally=True))
     try:
         yield
     finally:
         with database(write=True) as db:
-            db.execute(update(Version).values(can_generate_externally=False))
+            for enabled in (False, True):
+                ids = [vid for vid, old in previous if old == enabled]
+                db.execute(
+                    update(Version)
+                    .where(Version.version_id.in_(ids))
+                    .values(can_generate_externally=enabled)
+                )
 
 
 def sign_in(client: TestClient, username: str) -> None:

@@ -7,7 +7,9 @@ from pydantic import Field, PositiveInt
 from backend.chat.schema import Intent
 from backend.core.schema import ID, Schema
 
-PartStatus = Literal["answered", "clarify", "no_evidence", "unsupported", "evidence_only"]
+PartStatus = Literal[
+    "answered", "clarify", "no_evidence", "unsupported", "evidence_only", "direct_reply"
+]
 
 
 class ExpectedAnswer(Schema):
@@ -34,7 +36,7 @@ class EvaluationResult(Schema):
     is_routing_correct: bool
     has_hit_at_3: bool | None = None
     is_accepted: bool
-    first_char_ms: int | None = None
+    turn_latencies_ms: list[int] = Field(default_factory=list)
 
 
 def build_cases() -> list[EvaluationCase]:

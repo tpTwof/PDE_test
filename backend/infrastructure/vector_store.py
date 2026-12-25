@@ -1,15 +1,21 @@
 import sqlite3
+from collections import OrderedDict
 from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
 from threading import Lock
+from uuid import uuid4
 
 import numpy as np
 
 from backend.core.config import settings
 
 _cache_lock = Lock()
-# Cache key: (db_path, version_id, model_name) -> (source_eids_list, normalized_float32_matrix)
-_version_cache: dict[tuple[str, str, str], tuple[list[list[str]], np.ndarray]] = {}
+_MAX_MATRIX_BYTES = 128 * 1024 * 1024
+_MAX_VERSIONS = 256
+_version_cache: OrderedDict[tuple[str, str, str, str], tuple[list[list[str]], np.ndarray]] = (
+    OrderedDict()
+)
 
 
 def _db_path() -> Path:
@@ -41,9 +47,19 @@ def _connect() -> sqlite3.Connection:
         )
         """
     )
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(vector_entries)").fetchall()}
-    if "source_eids" not in cols:
-        conn.execute("ALTER TABLE vector_entries ADD COLUMN source_eids TEXT")
+
+    def missing(table: str, column: str) -> bool:
+        return column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    if missing("vector_versions", "generation") or missing("vector_entries", "source_eids"):
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if missing("vector_versions", "generation"):
+                conn.execute(
+                    "ALTER TABLE vector_versions ADD COLUMN generation TEXT NOT NULL DEFAULT ''"
+                )
+            if missing("vector_entries", "source_eids"):
+                conn.execute("ALTER TABLE vector_entries ADD COLUMN source_eids TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_vector_version ON vector_entries(version_id)")
     return conn
 
@@ -65,7 +81,7 @@ def indexed_versions(model_name: str) -> set[str]:
     path = _db_path()
     if not path.exists():
         return set()
-    with _connect() as conn:
+    with closing(_connect()) as conn, conn:
         rows = conn.execute(
             "SELECT version_id FROM vector_versions WHERE model_name = ?",
             (model_name,),
@@ -94,7 +110,7 @@ def upsert_version(
         rows.append(
             (chunk_id, version_id, _normalize(vec).astype(np.float16).tobytes(), ",".join(sources))
         )
-    with _connect() as conn:
+    with closing(_connect()) as conn, conn:
         conn.execute("DELETE FROM vector_entries WHERE version_id = ?", (version_id,))
         conn.executemany(
             "INSERT INTO vector_entries (evidence_id, version_id, vector, source_eids) "
@@ -103,14 +119,14 @@ def upsert_version(
         )
         conn.execute(
             """
-            INSERT INTO vector_versions (version_id, model_name, dim, fragment_count)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO vector_versions (version_id, model_name, dim, fragment_count,generation)
+            VALUES (?, ?, ?, ?,?)
             ON CONFLICT(version_id) DO UPDATE SET
                 model_name = excluded.model_name,
                 dim = excluded.dim,
-                fragment_count = excluded.fragment_count
+                fragment_count = excluded.fragment_count, generation = excluded.generation
             """,
-            (version_id, model_name, dim, len(rows)),
+            (version_id, model_name, dim, len(rows), uuid4().hex),
         )
         conn.commit()
     db_key = str(_db_path().resolve())
@@ -124,7 +140,7 @@ def upsert_version(
 def delete_version(version_id: str) -> None:
     path = _db_path()
     if path.exists():
-        with _connect() as conn:
+        with closing(_connect()) as conn, conn:
             conn.execute("DELETE FROM vector_entries WHERE version_id = ?", (version_id,))
             conn.execute("DELETE FROM vector_versions WHERE version_id = ?", (version_id,))
             conn.commit()
@@ -138,35 +154,35 @@ def delete_version(version_id: str) -> None:
 def _load_version(
     conn: sqlite3.Connection, db_key: str, version_id: str, model_name: str
 ) -> tuple[list[list[str]], np.ndarray]:
-    cache_key = (db_key, version_id, model_name)
-    with _cache_lock:
-        cached = _version_cache.get(cache_key)
-        if cached is not None:
-            return cached
     meta = conn.execute(
-        "SELECT dim FROM vector_versions WHERE version_id = ? AND model_name = ?",
+        "SELECT dim,generation FROM vector_versions WHERE version_id = ? AND model_name = ?",
         (version_id, model_name),
     ).fetchone()
     if not meta or meta[0] <= 0:
-        empty: tuple[list[list[str]], np.ndarray] = ([], np.empty((0, 0), dtype=np.float32))
-        with _cache_lock:
-            _version_cache[cache_key] = empty
-        return empty
+        return [], np.empty((0, 0), dtype=np.float32)
+    cache_key = (db_key, version_id, model_name, meta[1])
+    with _cache_lock:
+        cached = _version_cache.get(cache_key)
+        if cached is not None:
+            _version_cache.move_to_end(cache_key)
+            return cached
     dim = int(meta[0])
     rows = conn.execute(
         "SELECT evidence_id, vector, source_eids FROM vector_entries WHERE version_id = ?",
         (version_id,),
     ).fetchall()
     if not rows:
-        empty = ([], np.empty((0, dim), dtype=np.float32))
-        with _cache_lock:
-            _version_cache[cache_key] = empty
-        return empty
+        return [], np.empty((0, dim), dtype=np.float32)
     sources_list = [r[2].split(",") if r[2] else [r[0]] for r in rows]
     mat = np.vstack([np.frombuffer(r[1], dtype=np.float16).astype(np.float32) for r in rows])
     result = (sources_list, mat)
     with _cache_lock:
-        _version_cache[cache_key] = result
+        if mat.nbytes <= _MAX_MATRIX_BYTES:
+            _version_cache[cache_key] = result
+            _version_cache.move_to_end(cache_key)
+            total = sum(v[1].nbytes for v in _version_cache.values())
+            while len(_version_cache) > _MAX_VERSIONS or total > _MAX_MATRIX_BYTES:
+                total -= _version_cache.popitem(last=False)[1][1].nbytes
     return result
 
 
@@ -183,7 +199,8 @@ def search(
     q = _normalize(query_vector)
     db_key = str(_db_path().resolve())
     best_by_eid: dict[str, tuple[str, float]] = {}
-    with _connect() as conn:
+    with closing(_connect()) as conn, conn:
+        conn.execute("BEGIN")
         for vid in version_ids:
             sources_list, mat = _load_version(conn, db_key, vid, model_name)
             if not sources_list or mat.shape[1] != q.shape[0]:

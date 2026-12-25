@@ -714,6 +714,21 @@ def _unique_sso_username(db: Session, preferred: str) -> str:
     return candidate
 
 
+def _grant_sso_roles(db: Session, user_id: str, roles: list[str]) -> None:
+    for role in roles:
+        if role not in {"system_admin", "evaluator"}:
+            continue
+        exists = db.scalar(
+            select(UserRole).where(
+                UserRole.user_id == user_id,
+                UserRole.role == role,
+                UserRole.scope_id.is_(None),
+            )
+        )
+        if not exists:
+            db.add(UserRole(role_id=new_id(), user_id=user_id, role=role, scope_id=None))
+
+
 def sync_sso_identity(identity: SsoIdentity) -> str:
     ts = now_iso()
     disabled_existing = False
@@ -748,6 +763,7 @@ def sync_sso_identity(identity: SsoIdentity) -> str:
                 account.revision += 1
                 account.updated_at = ts
                 ext.updated_at = ts
+                _grant_sso_roles(db, account.user_id, identity.roles)
                 db.flush()
                 user_id = account.user_id
         else:
@@ -778,6 +794,7 @@ def sync_sso_identity(identity: SsoIdentity) -> str:
                     updated_at=ts,
                 )
             )
+            _grant_sso_roles(db, user_id, identity.roles)
             db.flush()
     if disabled_existing:
         raise Failure(403, "企业账号已停用")

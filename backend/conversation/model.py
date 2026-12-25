@@ -15,11 +15,20 @@ class Thread(Base):
     is_deleted: Mapped[bool] = mapped_column(default=False)
 
 
+class MemorySummary(Base):
+    __tablename__ = "memory_summaries"
+    conversation_id: Mapped[str] = mapped_column(primary_key=True)
+    checkpoint_id: Mapped[str]
+    summary: Mapped[str]
+    summarized_count: Mapped[int]
+
+
 class Record(Base):
     __tablename__ = "turns"
     turn_id: Mapped[str] = mapped_column(primary_key=True)
     conversation_id: Mapped[str] = mapped_column(index=True)
     user_id: Mapped[str]
+    question: Mapped[str] = mapped_column(default="")
     request_hash: Mapped[str]
     idempotency_key: Mapped[str]
     created_at: Mapped[str]

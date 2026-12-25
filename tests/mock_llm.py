@@ -17,6 +17,7 @@ from backend.chat.schema import (
     QueryConstraints,
     QueryPlanResult,
     RagAnswerResult,
+    RouterResult,
 )
 
 
@@ -75,6 +76,10 @@ def _classify_intent(text: str) -> Intent:
         return "action_request"
     if re.search(r"(我的|本人|帮我查).*(到账|进度|状态|余额|批了|审批到哪)|到账了", text):
         return "personal_status"
+    if re.search(r"你能做什么|能查哪些|有哪些知识库|你可以帮我做什么", text):
+        return "capability"
+    if re.search(r"陪我聊天|讲个笑话|聊聊天", text):
+        return "chitchat"
     if re.search(r"对比|比较|区别|差异", text):
         return "compare"
     if re.search(r"适用|范围|为什么|如何|说明|解释|规定|要求", text):
@@ -139,9 +144,10 @@ def _plan_query(payload: str) -> QueryPlanResult:
 
     # 3. Single turn / multi-turn follow-up resolution
     intent_val = _classify_intent(question)
-    if intent_val in ("action_request", "personal_status"):
+    if intent_val in ("action_request", "personal_status", "capability", "chitchat", "greeting"):
         return QueryPlanResult(
-            subqueries=[PlannedSubquery(text=question, intent=intent_val, kb_ids=[])]
+            context_relation="interlude",
+            subqueries=[PlannedSubquery(text=question, intent=intent_val, kb_ids=[])],
         )
 
     # Ambiguous bare coreference without history or across two active KBs without cue
@@ -276,6 +282,12 @@ def _answer_rag(payload: str) -> RagAnswerResult:
 
 
 async def mock_structured[T](schema: type[T], instruction: str, payload: str) -> T:
+    if schema is RouterResult:
+        query = _extract_section(payload, "current_query") or payload
+        intent_val = _classify_intent(query)
+        if intent_val in ("capability", "chitchat", "personal_status", "action_request"):
+            return RouterResult(intent=intent_val, confidence=0.95)  # type: ignore[return-value]
+        return RouterResult(intent="business", confidence=0.95)  # type: ignore[return-value]
     if schema is QueryPlanResult:
         return _plan_query(payload)  # type: ignore[return-value]
     if schema is RagAnswerResult:

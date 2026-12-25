@@ -6,8 +6,39 @@ from backend.core.schema import ID, Schema
 from backend.knowledge_base.schema import EvidenceRef, RetrievalHit
 
 Intent = Literal[
-    "lookup", "explain", "compare", "personal_status", "action_request", "unsupported", "unclear"
+    "lookup",
+    "explain",
+    "compare",
+    "greeting",
+    "chitchat",
+    "capability",
+    "personal_status",
+    "action_request",
+    "unsupported",
+    "unclear",
 ]
+
+ContextRelation = Literal["follow_up", "topic_shift", "interlude"]
+TurnRole = Literal["business", "chitchat", "capability", "unsupported"]
+RouterIntent = Literal[
+    "business",
+    "greeting",
+    "chitchat",
+    "capability",
+    "personal_status",
+    "action_request",
+    "unsupported",
+]
+
+RETRIEVAL_INTENTS: tuple[Intent, ...] = ("lookup", "explain", "compare")
+NON_RETRIEVAL_INTENTS: tuple[Intent, ...] = (
+    "greeting",
+    "chitchat",
+    "capability",
+    "personal_status",
+    "action_request",
+    "unsupported",
+)
 
 
 class ChatRequest(Schema):
@@ -45,7 +76,7 @@ class Subquery(Schema):
 
 class EvidenceDecision(Schema):
     part_no: PositiveInt = 1
-    outcome: Literal["sufficient", "clarify", "no_evidence", "unsupported"]
+    outcome: Literal["sufficient", "clarify", "no_evidence", "unsupported", "direct_reply"]
     refs: list[EvidenceRef] = Field(default_factory=list)
     prompt: str | None = None
 
@@ -66,8 +97,14 @@ class PlannedSubquery(Schema):
     clarify_prompt: str | None = Field(default=None, max_length=300)
 
 
+class RouterResult(Schema):
+    intent: RouterIntent
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
 class QueryPlanResult(Schema):
-    subqueries: list[PlannedSubquery] = Field(min_length=1, max_length=4)
+    context_relation: ContextRelation = "follow_up"
+    subqueries: list[PlannedSubquery] = Field(min_length=1, max_length=3)
 
 
 class RagAnswerResult(Schema):

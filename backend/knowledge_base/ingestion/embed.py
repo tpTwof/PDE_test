@@ -180,6 +180,8 @@ def index_versions(
     force: bool = False,
     batch_size: int = 128,
 ) -> tuple[int, int]:
+    if provider.is_external:
+        raise ValueError("离线建索引仅支持本地模型。外部模型请使用受策略控制的发布任务。")
     already = set() if force else vector_store.indexed_versions(provider.model_name)
     with database() as db:
         query = select(Version).where(Version.is_published.is_(True))

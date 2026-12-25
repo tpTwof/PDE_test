@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from typing import Literal
@@ -6,6 +7,7 @@ import anyio
 from langchain_core.messages import HumanMessage
 
 from backend.auth.schema import RequestContext
+from backend.conversation import repository as conv_repo
 from backend.conversation import service as conversation
 from backend.conversation.schema import (
     AnswerPart,
@@ -18,6 +20,7 @@ from backend.conversation.schema import (
 from backend.core.exceptions import Failure
 from backend.core.schema import ErrorResponse, Schema
 
+from .nodes.answer import schedule_memory_summary
 from .state import ChatGraphInput
 
 
@@ -29,7 +32,17 @@ class StreamEvent(Schema):
 async def run_graph(
     service: conversation.Conversations, context: RequestContext, item: TurnReservation
 ) -> Turn:
-    payload = ChatGraphInput(turn_id=item.turn_id, messages=[HumanMessage(content=item.question)])
+    payload = ChatGraphInput(
+        turn_id=item.turn_id,
+        messages=[HumanMessage(content=item.question, additional_kwargs={"turn_id": item.turn_id})],
+    )
+    if item.checkpoint_id:
+        memory = await asyncio.to_thread(
+            conv_repo.load_memory, item.conversation_id, item.checkpoint_id
+        )
+        if memory is not None:
+            payload["memory_summary"], payload["summarized_count"] = memory
+            payload["scoped_memory"] = True
     config = conversation.config(item.thread_id, item.checkpoint_id)
     result = ChatGraphResult.model_validate(
         await service.graph.ainvoke(payload, config, context=context)
@@ -53,9 +66,12 @@ async def run_graph(
             if key not in seen:
                 seen.add(key)
                 refs.append(ref)
-    return conversation.commit_turn(
-        context, item, result, snapshot.config["configurable"]["checkpoint_id"], refs
+    checkpoint_id = snapshot.config["configurable"]["checkpoint_id"]
+    turn = await anyio.to_thread.run_sync(
+        conversation.commit_turn, context, item, result, checkpoint_id, refs
     )
+    schedule_memory_summary(item.conversation_id, item.thread_id, checkpoint_id, context, state)
+    return turn
 
 
 async def create_turn(

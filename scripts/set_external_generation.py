@@ -1,11 +1,13 @@
 """Toggle per-version can_generate_externally in business.sqlite (dev/test data only)."""
 
 import argparse
+from datetime import UTC, datetime
 
-from sqlalchemy import update
+from sqlalchemy import select
 
-from backend.core.database import database
+from backend.core.database import database, lock_for_update
 from backend.knowledge_base.model import Version
+from backend.knowledge_base.policy import resolve_effective_policy
 
 
 def main() -> None:
@@ -25,12 +27,22 @@ def main() -> None:
     flag = bool(args.enable)
 
     with database(write=True) as db:
-        stmt = update(Version).where(Version.is_published.is_(True))
+        stmt = select(Version).where(
+            Version.is_published.is_(True),
+            Version.state == "published",
+            Version.can_generate_externally != flag,
+        )
         if args.document_no:
             stmt = stmt.where(Version.document_no.in_(args.document_no))
-        res = db.execute(stmt.values(can_generate_externally=flag))
+        changed = 0
+        for doc in db.scalars(lock_for_update(stmt)):
+            doc.can_generate_externally = flag
+            doc.effective_policy = resolve_effective_policy(doc).model_dump()
+            doc.revision += 1
+            doc.updated_at = datetime.now(UTC).isoformat()
+            changed += 1
         state = "ENABLED" if flag else "DISABLED"
-        print(f"can_generate_externally -> {state} ({res.rowcount} versions updated)")
+        print(f"can_generate_externally -> {state} ({changed} versions updated)")
 
 
 if __name__ == "__main__":

@@ -160,6 +160,7 @@ def mock_idp_authorize_submit(
     display_name: Annotated[str, Form(min_length=1, max_length=128)] = "",
     department_id: Annotated[str, Form(max_length=64)] = "",
     is_active: Annotated[str, Form(max_length=16)] = "true",
+    role: Annotated[str, Form(max_length=32)] = "",
     action: Annotated[str, Form(max_length=32)] = "approve",
 ) -> Response:
     if not (settings.sso_enabled and settings.sso_provider == "mock"):
@@ -179,6 +180,7 @@ def mock_idp_authorize_submit(
             error_message="请完整填写外部身份标识、企业账号与员工姓名",
         )
         return HTMLResponse(content=html_body, status_code=400)
+    cleaned_role = role.strip()
     identity = SsoIdentity(
         issuer=settings.sso_issuer or "mock://local-idp",
         subject=sub,
@@ -186,8 +188,9 @@ def mock_idp_authorize_submit(
         display_name=dname,
         department_id=department_id.strip() or None,
         is_active=is_active.strip().lower() != "false",
+        roles=[cleaned_role] if cleaned_role in {"system_admin", "evaluator"} else [],
     )
-    code = create_mock_code(identity)
+    code = create_mock_code(identity, state)
     callback_url = f"/api/v1/auth/sso/callback?{urlencode({'code': code, 'state': state})}"
     return RedirectResponse(url=callback_url, status_code=302)
 

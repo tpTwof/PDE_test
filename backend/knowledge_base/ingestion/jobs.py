@@ -1,5 +1,7 @@
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 
 from backend.auth import service as auth_service
 from backend.auth.schema import RequestContext
@@ -16,7 +18,9 @@ from ..schema import IndexJob
 from .embed import build_version_chunks
 from .parsers import DOCX, parse_document
 
-_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kb-job")
+_logger = logging.getLogger(__name__)
+_executor_lock = Lock()
+_executor: ThreadPoolExecutor | None = None
 
 
 def _check_actor_permission(
@@ -48,6 +52,28 @@ def _cleanup_file(path_str: str | None) -> None:
 
 
 def run_index_job(job_id: str) -> IndexJob:
+    try:
+        return _run_index_job(job_id)
+    except Exception:
+        _logger.exception("Index job failed job_id=%s", job_id)
+        job = repository.load_job_raw(job_id)
+        if not job:
+            raise
+        failed = repository.fail_job(
+            job_id,
+            "unavailable",
+            "索引任务异常中断",
+            is_retryable=True,
+            mark_version_failed=job.kind == "ingest",
+        )
+        if job.kind == "ingest":
+            _cleanup_file(job.file_path)
+        if not failed:
+            raise
+        return failed
+
+
+def _run_index_job(job_id: str) -> IndexJob:
     job = repository.mark_job_running(job_id)
     if job is None:
         existing = repository.load_job_raw(job_id)
@@ -163,4 +189,25 @@ def _run_ingest(job_id: str, file_path: str | None) -> IndexJob:
 
 
 def enqueue_job(job_id: str) -> None:
-    _executor.submit(run_index_job, job_id)
+    global _executor
+    with _executor_lock:
+        if _executor is None:
+            _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kb-job")
+        future = _executor.submit(run_index_job, job_id)
+
+    def report_failure(done):
+        try:
+            done.result()
+        except Exception:
+            _logger.exception("Failed to persist terminal state job_id=%s", job_id)
+
+    future.add_done_callback(report_failure)
+
+
+def drain_index_jobs() -> None:
+    """Finish queued work before releasing the business database owner lock."""
+    global _executor
+    with _executor_lock:
+        if _executor is not None:
+            _executor.shutdown(wait=True)
+            _executor = None

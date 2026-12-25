@@ -98,6 +98,7 @@ def test_sso_login_state_replay_transfer_and_disable_flow(server: TestClient) ->
                 department_id="hr",
                 is_active=True,
             ),
+            state=state1,
         )
         r_cb = server.get(
             f"/api/v1/auth/sso/callback?code=code-1&state={state1}",
@@ -154,6 +155,7 @@ def test_sso_login_state_replay_transfer_and_disable_flow(server: TestClient) ->
                 department_id="finance",
                 is_active=True,
             ),
+            state=state2,
         )
         r_cb2 = server.get(
             f"/api/v1/auth/sso/callback?code=code-2&state={state2}",
@@ -180,6 +182,7 @@ def test_sso_login_state_replay_transfer_and_disable_flow(server: TestClient) ->
                 department_id="finance",
                 is_active=False,
             ),
+            state=state3,
         )
         r_cb3 = server.get(
             f"/api/v1/auth/sso/callback?code=code-3&state={state3}",
@@ -240,7 +243,9 @@ def test_mock_idp_interactive_login_and_cancel_flow(server: TestClient) -> None:
         r_page = server.get(loc, follow_redirects=False)
         assert r_page.status_code == 200
         assert "模拟企业统一身份认证" in r_page.text
+        assert "系统管理员 · Admin（SSO）" in r_page.text
         assert 'name="state"' in r_page.text
+        assert 'name="role"' in r_page.text
 
         # Submit form as active employee -> callback -> sid issued
         r_submit = server.post(
@@ -270,6 +275,34 @@ def test_mock_idp_interactive_login_and_cancel_flow(server: TestClient) -> None:
         assert me.status_code == 200
         assert me.json()["display_name"] == "模拟员工"
         assert me.json()["department_id"] == "hr"
+
+        # Submit form as SSO system_admin -> callback -> has manage_users permission
+        server.cookies.clear()
+        r_admin_start = server.get("/api/v1/auth/sso", follow_redirects=False)
+        assert r_admin_start.status_code == 302
+        admin_state = _extract_state(r_admin_start.headers["location"])
+        r_admin_submit = server.post(
+            "/api/v1/auth/sso/mock/authorize",
+            data={
+                "state": admin_state,
+                "subject": "emp-admin-001",
+                "username": "sso_admin",
+                "display_name": "系统管理员（SSO）",
+                "department_id": "",
+                "is_active": "true",
+                "role": "system_admin",
+                "action": "approve",
+            },
+            headers={"Origin": "http://testserver"},
+            follow_redirects=False,
+        )
+        assert r_admin_submit.status_code == 302
+        r_admin_cb = server.get(r_admin_submit.headers["location"], follow_redirects=False)
+        assert r_admin_cb.status_code == 302
+        admin_me = server.get("/api/v1/auth/me")
+        assert admin_me.status_code == 200
+        assert "manage_users" in admin_me.json()["permissions"]
+        assert server.get("/api/v1/admin/users?limit=10").status_code == 200
 
         # Cancel flow redirects to /?sso_error=cancelled
         server.cookies.clear()

@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Index, UniqueConstraint
+from sqlalchemy import JSON, Index, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.database import Base
@@ -36,7 +36,16 @@ class Version(Base):
     policy: Mapped[dict | None] = mapped_column(JSON, default=None)
     effective_policy: Mapped[dict | None] = mapped_column(JSON, default=None)
     updated_at: Mapped[str] = mapped_column(default="")
-    __table_args__ = (UniqueConstraint("document_id", "version", name="uq_doc_version"),)
+    __table_args__ = (
+        UniqueConstraint("document_id", "version", name="uq_doc_version"),
+        Index(
+            "uq_document_published",
+            "document_id",
+            unique=True,
+            postgresql_where=text("state = 'published'"),
+            sqlite_where=text("state = 'published'"),
+        ),
+    )
 
 
 class Fragment(Base):

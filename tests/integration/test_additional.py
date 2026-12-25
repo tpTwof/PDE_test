@@ -182,9 +182,11 @@ def test_external_intent_guardrails_and_memory_summary(
     assert part["status"] == "evidence_only" and len(seen_plan_payloads) == 1
     assert "授权知识库目录" in seen_plan_payloads[0]
 
-    # Multi-turn history exceeds 6 turns (12 messages) -> triggers rolling memory summary
-    for i in range(6):
+    # Multi-turn history exceeds 6 turns + batch size 4 (8 business turns = 16 messages) -> async batch memory summary
+    for i in range(7):
         _, _ = submit_with_cid(client, f"那它的第 {i + 1} 个细节呢？", cid)
+    assert client.portal is not None
+    client.portal.call(answer.drain_memory_tasks)
     assert len(summary_calls) >= 1
 
     # Next turn receives memory_summary in planning payload

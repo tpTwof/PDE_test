@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from backend.chat import service
 from backend.core.schema import new_id
-from backend.main import app
+from backend.main import app, serving
 
 
 @contextmanager
@@ -41,6 +41,7 @@ def serve() -> Iterator[str]:
 
 
 def test_disconnect(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app.router, "lifespan_context", serving)
     cancelled = threading.Event()
     entered = threading.Event()
 
@@ -76,7 +77,9 @@ def test_disconnect(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None
         assert "event: done" in result.text and "4工作日" in result.text
 
 
-def test_persistent_saver(client: TestClient, enable_mock_llm: None) -> None:
+def test_persistent_saver(
+    client: TestClient, enable_mock_llm: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     first = client.post(
         "/api/v1/turns",
         headers={"Idempotency-Key": new_id()},
@@ -86,6 +89,8 @@ def test_persistent_saver(client: TestClient, enable_mock_llm: None) -> None:
     cid = json.loads(first.text.splitlines()[1][6:])["conversation_id"]
     previous = app.state.conversations
     try:
+        # The outer fixture already holds the exclusive instance lock.
+        monkeypatch.setattr(app.router, "lifespan_context", serving)
         # Reopen both SQLite stores via a new lifespan, without reusing the compiled graph.
         with TestClient(
             app, headers={"origin": "http://testserver"}, cookies={"sid": client.cookies["sid"]}

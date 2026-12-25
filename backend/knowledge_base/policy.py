@@ -3,10 +3,6 @@ from backend.auth.schema import RequestContext
 from .model import KnowledgeBaseRow, Version
 from .schema import AccessPurpose, DocumentPolicy
 
-# 首批授权清单，由需求规格指定。
-EMPLOYEE_DOCUMENTS = {"RLZY-2026-0029", "RLZY-2026-0034", "CWB-2026-0033"}
-BASES = {"hr": "人力资源部", "finance": "财务部"}
-
 DEFAULT_KNOWLEDGE_BASES: list[dict] = [
     {
         "kb_id": "hr",
@@ -84,3 +80,6 @@ def can_review_kb(context: RequestContext, kb: KnowledgeBaseRow) -> bool:
     return f"{kb.kb_id}-review" in (kb.reviewer_group_ids or []) and kb.kb_id in managed_kb_ids(
         context
     )
+
+
+BASES = {item["kb_id"]: item["name"] for item in DEFAULT_KNOWLEDGE_BASES}

@@ -36,7 +36,9 @@ class CitationPreview(Schema):
 
 class Part(Schema):
     part_no: PositiveInt = 1
-    status: Literal["answered", "clarify", "no_evidence", "unsupported", "evidence_only"]
+    status: Literal[
+        "answered", "clarify", "no_evidence", "unsupported", "evidence_only", "direct_reply"
+    ]
     text: str = Field(min_length=1, max_length=10000)
     choices: list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] | None = Field(
         default=None, min_length=1

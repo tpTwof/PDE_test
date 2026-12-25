@@ -27,6 +27,7 @@ from .schema import (
     DocumentVersionPageResponse,
     DocumentVersionResponse,
     Evidence,
+    EvidenceLocation,
     EvidencePageResponse,
     EvidenceRef,
     IndexJob,
@@ -181,6 +182,31 @@ def verify_refs(context: RequestContext, refs: list[EvidenceRef], purpose: Acces
         }
         if any(allowed.get(ref.evidence_id) != (ref.version_id, ref.revision) for ref in refs):
             raise Failure(404)
+
+
+def citation_metadata(
+    context: RequestContext, refs: list[EvidenceRef]
+) -> dict[str, tuple[DocumentVersion, EvidenceLocation]]:
+    if not refs:
+        return {}
+    with database() as db:
+        rows = db.execute(
+            select(Fragment.evidence_id, Fragment.location, Version)
+            .join(Version, Fragment.version_id == Version.version_id)
+            .where(Fragment.evidence_id.in_({r.evidence_id for r in refs}))
+        )
+        metadata = {
+            eid: (DocumentVersion.model_validate(doc), EvidenceLocation.model_validate(loc))
+            for eid, loc, doc in rows
+            if can_access(context, doc, "read")
+        }
+        for ref in refs:
+            if ref.evidence_id not in metadata:
+                raise Failure(404)
+            doc, _ = metadata[ref.evidence_id]
+            if doc.version_id != ref.version_id or doc.revision != ref.revision:
+                raise Failure(404)
+        return metadata
 
 
 def load_evidence(
@@ -349,37 +375,52 @@ def create_ingest_version_and_job(
 
         document_id = uuid5(NAMESPACE_URL, kb_id + document_no).hex
         dup = db.scalar(
-            select(Version).where(Version.document_id == document_id, Version.version == version)
+            lock_for_update(
+                select(Version).where(
+                    Version.document_id == document_id, Version.version == version
+                )
+            )
         )
-        if dup:
+        if dup and (
+            dup.state != "failed"
+            or dup.checksum != checksum
+            or dup.title != title
+            or dup.applicability != applicability
+        ):
             raise Failure(409, f"文档 {document_no} 的版本 {version} 已存在")
 
         version_id = uuid5(NAMESPACE_URL, document_id + version).hex
         empty_policy = DocumentPolicy().model_dump()
-        db.add(
-            Version(
-                version_id=version_id,
-                document_id=document_id,
-                kb_id=kb_id,
-                document_no=document_no,
-                title=title,
-                topic=title[:64],
-                kind="制度",
-                factory="未标工厂",
-                version=version,
-                revision=1,
-                checksum=checksum,
-                is_published=False,
-                readers=[],
-                can_generate_externally=False,
-                can_embed_externally=False,
-                applicability=applicability,
-                state="processing",
-                policy=empty_policy,
-                effective_policy=empty_policy,
-                updated_at=ts,
+        if dup:
+            db.execute(delete(Fragment).where(Fragment.version_id == dup.version_id))
+            dup.state = "processing"
+            dup.revision += 1
+            dup.updated_at = ts
+        else:
+            db.add(
+                Version(
+                    version_id=version_id,
+                    document_id=document_id,
+                    kb_id=kb_id,
+                    document_no=document_no,
+                    title=title,
+                    topic=title[:64],
+                    kind="制度",
+                    factory="未标工厂",
+                    version=version,
+                    revision=1,
+                    checksum=checksum,
+                    is_published=False,
+                    readers=[],
+                    can_generate_externally=False,
+                    can_embed_externally=False,
+                    applicability=applicability,
+                    state="processing",
+                    policy=empty_policy,
+                    effective_policy=empty_policy,
+                    updated_at=ts,
+                )
             )
-        )
         job_id = new_id()
         job = IndexJobRow(
             job_id=job_id,
@@ -389,7 +430,7 @@ def create_ingest_version_and_job(
             kind="ingest",
             state="queued",
             actor_user_id=context.user.user_id,
-            expected_revision=1,
+            expected_revision=dup.revision if dup else 1,
             file_path=file_path,
             created_at=ts,
             updated_at=ts,
@@ -477,9 +518,11 @@ def fail_job(
 ) -> IndexJob | None:
     ts = _now_iso()
     with database(write=True) as db:
-        job = db.get(IndexJobRow, job_id)
+        job = db.scalar(lock_for_update(select(IndexJobRow).where(IndexJobRow.job_id == job_id)))
         if not job:
             return None
+        if job.state not in ("queued", "running"):
+            return _to_job(job)
         err = ErrorResponse(
             request_id=job.request_id,
             code=code,
@@ -667,6 +710,12 @@ def activate_version(job_id: str) -> tuple[IndexJob, str | None]:
         job = db.scalar(lock_for_update(select(IndexJobRow).where(IndexJobRow.job_id == job_id)))
         if not job:
             raise Failure(404)
+        if job.state != "running":
+            return _to_job(job), None
+        # Serialize first publications even when no published Version exists yet.
+        db.scalar(
+            lock_for_update(select(KnowledgeBaseRow).where(KnowledgeBaseRow.kb_id == job.kb_id))
+        )
         doc = db.scalar(
             lock_for_update(select(Version).where(Version.version_id == job.version_id))
         )
@@ -705,6 +754,7 @@ def activate_version(job_id: str) -> tuple[IndexJob, str | None]:
                     old_doc.revision += 1
                     old_doc.updated_at = ts
                     retired_id = old_doc.version_id
+                    db.flush()
 
         if conflict_msg is not None:
             job.state = "failed"

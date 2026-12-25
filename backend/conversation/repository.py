@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from backend.chat.schema import ChatRequest
 from backend.core.database import database, lock_for_update
@@ -9,7 +9,7 @@ from backend.core.exceptions import Failure
 from backend.core.schema import new_id
 from backend.knowledge_base.schema import EvidenceRef
 
-from .model import DeletedKey, FeedbackItem, Link, Record, Thread, TurnFeedback
+from .model import DeletedKey, FeedbackItem, Link, MemorySummary, Record, Thread, TurnFeedback
 from .schema import ChatGraphResult, Conversation, TurnReservation
 
 
@@ -17,9 +17,13 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def owned(user_id: str, cid: str, *, pending: bool = False) -> Thread:
+def owned(user_id: str, cid: str, *, pending: bool = False, lock: bool = False) -> Thread:
     with database() as db:
-        item = db.get(Thread, cid)
+        item = (
+            db.get(Thread, cid, with_for_update=True, populate_existing=True)
+            if lock
+            else db.get(Thread, cid)
+        )
         if (
             not item
             or item.user_id != user_id
@@ -51,9 +55,9 @@ def record(user_id: str, turn_id: str) -> Record:
         return row
 
 
-def links(turn_id: str) -> list[Link]:
+def links(turn_ids: list[str]) -> list[Link]:
     with database() as db:
-        return list(db.scalars(select(Link).where(Link.turn_id == turn_id)))
+        return list(db.scalars(select(Link).where(Link.turn_id.in_(turn_ids))))
 
 
 def link(citation_id: str) -> Link:
@@ -64,12 +68,24 @@ def link(citation_id: str) -> Link:
         return item
 
 
+def lock_user_writes(user_id: str) -> None:
+    # First reservation has no key row to lock yet.
+    with database(write=True) as db:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(
+                text("SELECT pg_advisory_xact_lock(73542, hashtext(:uid))"), {"uid": user_id}
+            )
+
+
 def reserve_turn(
     user_id: str, request: ChatRequest, idempotency_key: str
 ) -> TurnReservation | Record:
     fingerprint = sha256(request.model_dump_json().encode()).hexdigest()
     with database(write=True) as db:
-        db.execute(delete(DeletedKey).where(DeletedKey.expires <= now()))
+        lock_user_writes(user_id)
+        db.execute(
+            delete(DeletedKey).where(DeletedKey.user_id == user_id, DeletedKey.expires <= now())
+        )
         if db.get(DeletedKey, (user_id, idempotency_key)):
             raise Failure(404)
         previous = db.scalar(
@@ -84,7 +100,7 @@ def reserve_turn(
                 raise Failure(409)
             return previous
         if request.conversation_id:
-            thread = owned(user_id, request.conversation_id, pending=True)
+            thread = owned(user_id, request.conversation_id, pending=True, lock=True)
             if any(not r.checkpoint_id for r in records(thread.conversation_id)):
                 raise Failure(409)
             if not thread.checkpoint_id:
@@ -102,6 +118,7 @@ def reserve_turn(
             turn_id=new_id(),
             conversation_id=thread.conversation_id,
             user_id=user_id,
+            question=request.question,
             request_hash=fingerprint,
             idempotency_key=idempotency_key,
             created_at=now(),
@@ -125,7 +142,7 @@ def save_turn(
     refs: list[EvidenceRef],
 ) -> Record:
     with database(write=True) as db:
-        thread = owned(reservation.user_id, reservation.conversation_id, pending=True)
+        thread = owned(reservation.user_id, reservation.conversation_id, pending=True, lock=True)
         row = db.get(Record, reservation.turn_id)
         if (
             not row
@@ -151,12 +168,53 @@ def save_turn(
         return row
 
 
+def save_memory_if_idle(
+    cid: str, expected_checkpoint_id: str, summary: str, summarized_count: int
+) -> bool:
+    with database(write=True) as db:
+        thread = db.scalar(lock_for_update(select(Thread).where(Thread.conversation_id == cid)))
+        if not thread or thread.is_deleted or thread.checkpoint_id != expected_checkpoint_id:
+            return False
+        if db.scalar(
+            select(Record.turn_id).where(
+                Record.conversation_id == cid, Record.checkpoint_id.is_(None)
+            )
+        ):
+            return False
+        db.merge(
+            MemorySummary(
+                conversation_id=cid,
+                checkpoint_id=expected_checkpoint_id,
+                summary=summary,
+                summarized_count=summarized_count,
+            )
+        )
+        return True
+
+
+def load_memory(cid: str, checkpoint_id: str | None) -> tuple[str, int] | None:
+    with database() as db:
+        row = db.get(MemorySummary, cid)
+        return (
+            (row.summary, row.summarized_count)
+            if row and row.checkpoint_id == checkpoint_id
+            else None
+        )
+
+
 def cancel_turn(reservation: TurnReservation) -> bool:
     with database(write=True) as db:
+        lock_user_writes(reservation.user_id)
+        thread = db.scalar(
+            lock_for_update(
+                select(Thread).where(Thread.conversation_id == reservation.conversation_id)
+            )
+        )
+        if not thread or thread.user_id != reservation.user_id:
+            return False
         row = db.get(Record, reservation.turn_id)
-        if row and not row.checkpoint_id:
+        if row and row.conversation_id == thread.conversation_id and not row.checkpoint_id:
             db.delete(row)
-            thread = db.get(Thread, row.conversation_id)
             if not thread.checkpoint_id:
                 db.delete(thread)
                 return True
@@ -174,7 +232,7 @@ def recover() -> list[Thread]:
         return items
 
 
-def threads(user_id: str) -> list[Thread]:
+def threads(user_id: str, offset: int, limit: int) -> list[Thread]:
     with database() as db:
         return list(
             db.scalars(
@@ -183,8 +241,20 @@ def threads(user_id: str) -> list[Thread]:
                     Thread.user_id == user_id, Thread.checkpoint_id.is_not(None), ~Thread.is_deleted
                 )
                 .order_by(Thread.updated_at.desc(), Thread.conversation_id.desc())
+                .offset(offset)
+                .limit(limit)
             )
         )
+
+
+def history_refs(cids: list[str]) -> dict[str, list[EvidenceRef]]:
+    refs: dict[str, list[EvidenceRef]] = {cid: [] for cid in cids}
+    with database() as db:
+        for cid, values in db.execute(
+            select(Record.conversation_id, Record.refs).where(Record.conversation_id.in_(cids))
+        ):
+            refs[cid].extend(EvidenceRef(**ref) for ref in values)
+    return refs
 
 
 def rename(user_id: str, cid: str, title: str) -> Conversation:
@@ -197,7 +267,8 @@ def rename(user_id: str, cid: str, title: str) -> Conversation:
 
 def mark_deleted(user_id: str, cid: str) -> Thread:
     with database(write=True) as db:
-        thread = owned(user_id, cid, pending=True)
+        lock_user_writes(user_id)
+        thread = owned(user_id, cid, pending=True, lock=True)
         history = records(cid)
         if any(not r.checkpoint_id for r in history):
             raise Failure(409)
@@ -216,6 +287,7 @@ def purge(cid: str) -> None:
                 Link.turn_id.in_(select(Record.turn_id).where(Record.conversation_id == cid))
             )
         )
+        db.execute(delete(MemorySummary).where(MemorySummary.conversation_id == cid))
         db.execute(delete(Record).where(Record.conversation_id == cid))
         db.execute(delete(Thread).where(Thread.conversation_id == cid, Thread.is_deleted))
 

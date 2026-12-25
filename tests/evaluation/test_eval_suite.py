@@ -14,7 +14,8 @@ def test_p2_evaluation_suite_50_plus_cases(server: TestClient, enable_mock_llm: 
     assert summary["acceptance_rate"] >= 0.90, f"failed cases: {failed}, summary={summary}"
     assert summary["citation_coverage"] == 1.0, summary
     assert summary["unauthorized_leaks"] == 0, summary
-    assert summary["median_first_char_ms"] <= 2000, summary
+    assert summary["median_turn_ms"] <= 2000, summary
 
     conc = benchmark_concurrency(server, sign_in, workers=5)
+    assert conc["samples"] == 5
     assert conc["failures"] == 0, conc

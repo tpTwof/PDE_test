@@ -644,7 +644,7 @@ export interface components {
         AnswerPart: {
             part_no: number;
             /** @enum {string} */
-            status: "answered" | "clarify" | "no_evidence" | "unsupported" | "evidence_only";
+            status: "answered" | "clarify" | "no_evidence" | "unsupported" | "evidence_only" | "direct_reply";
             text: string;
             citations: components["schemas"]["Citation"][];
             choices?: string[];
@@ -697,7 +697,7 @@ export interface components {
             part_no: number;
             kb_ids: string[];
             /** @enum {string} */
-            intent: "lookup" | "explain" | "compare" | "personal_status" | "action_request" | "unsupported" | "unclear";
+            intent: "lookup" | "explain" | "compare" | "greeting" | "chitchat" | "capability" | "personal_status" | "action_request" | "unsupported" | "unclear";
             hits: components["schemas"]["RetrievalHit"][];
             elapsed_ms: number;
         };

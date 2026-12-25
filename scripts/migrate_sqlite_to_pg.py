@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, inspect, literal, select, text
 from sqlalchemy.orm import Session
 
 # Import all ORM models so Base.metadata knows every table.
@@ -27,6 +27,9 @@ def migrate(source_url: str, target_url: str, *, truncate: bool = False) -> dict
         ensure_schema(dst_engine)
         counts: dict[str, int] = {}
         with Session(src_engine) as src, Session(dst_engine) as dst, dst.begin():
+            source = inspect(src_engine)
+            if not source.has_table("turns"):
+                raise RuntimeError("Missing source business tables")
             if truncate:
                 for table in reversed(Base.metadata.sorted_tables):
                     dst.execute(table.delete())
@@ -37,7 +40,28 @@ def migrate(source_url: str, target_url: str, *, truncate: bool = False) -> dict
                         f"Target table '{table.name}' already contains {existing} rows. "
                         "Use --truncate to overwrite."
                     )
-                rows = [dict(row._mapping) for row in src.execute(select(table)).all()]
+                if table.name == "memory_summaries" and not source.has_table(table.name):
+                    counts[table.name] = 0
+                    continue
+                columns = {c["name"] for c in source.get_columns(table.name)}
+                defaults = {}
+                if table.name == "versions":
+                    defaults = {
+                        "state": case((table.c.is_published, "published"), else_="retired"),
+                        "applicability": literal(""),
+                        "updated_at": literal(""),
+                        "policy": literal(None),
+                        "effective_policy": literal(None),
+                    }
+                elif table.name == "turns":
+                    defaults = {"question": literal("")}
+                selection = [
+                    defaults[col.name].label(col.name)
+                    if col.name in defaults and col.name not in columns
+                    else col
+                    for col in table.c
+                ]
+                rows = [dict(row._mapping) for row in src.execute(select(*selection)).all()]
                 if rows:
                     dst.execute(table.insert(), rows)
                 migrated = dst.execute(select(func.count()).select_from(table)).scalar_one()

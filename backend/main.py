@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,21 +14,30 @@ from backend.auth.service import initialize_accounts
 from backend.chat import router as chat
 from backend.chat import schema
 from backend.chat.graph import build_graph
+from backend.chat.nodes.answer import drain_memory_tasks
 from backend.conversation import router as conversation
 from backend.conversation import schema as turns
 from backend.conversation.service import Conversations
 from backend.core.config import ROOT
-from backend.core.database import engine, ensure_schema
+from backend.core.database import engine, ensure_schema, exclusive_instance
 from backend.core.exceptions import Failure
 from backend.core.schema import Schema, new_id
 from backend.infrastructure.checkpointer import open_checkpointer
 from backend.knowledge_base import router as knowledge_base
 from backend.knowledge_base import schema as evidence
+from backend.knowledge_base.ingestion.jobs import drain_index_jobs
 from backend.knowledge_base.service import initialize_knowledge_bases, recover_jobs
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    with exclusive_instance(engine):
+        async with serving(app):
+            yield
+
+
+@asynccontextmanager
+async def serving(app: FastAPI) -> AsyncIterator[None]:
     ensure_schema(engine)
     initialize_accounts()
     initialize_knowledge_bases()
@@ -41,7 +51,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with open_checkpointer(types) as saver:
         app.state.conversations = Conversations(build_graph(saver))
         await app.state.conversations.recover()
-        yield
+        try:
+            yield
+        finally:
+            await drain_memory_tasks()
+            await asyncio.to_thread(drain_index_jobs)
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

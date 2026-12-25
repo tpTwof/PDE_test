@@ -1,9 +1,10 @@
+import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from sqlalchemy import Engine, Select, create_engine, text
+from sqlalchemy import Engine, Select, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session
 
 from .config import settings
@@ -25,7 +26,7 @@ def resolve_database_url(url: str | None = None) -> str:
 
 
 def is_sqlite_url(url: str) -> bool:
-    return url.startswith("sqlite:")
+    return url.startswith(("sqlite:", "sqlite+"))
 
 
 def build_engine(url: str | None = None) -> Engine:
@@ -51,28 +52,55 @@ def lock_for_update(stmt: Select[Any], bind: Engine | None = None) -> Select[Any
 def ensure_schema(bind: Engine | None = None) -> None:
     target = bind or engine
     Base.metadata.create_all(target)
-    if target.dialect.name == "sqlite":
-        with target.begin() as conn:
-            tables = {
-                row[0]
-                for row in conn.execute(
-                    text("SELECT name FROM sqlite_master WHERE type='table'")
-                ).fetchall()
-            }
-            if "versions" in tables:
-                cols = {
-                    row[1] for row in conn.execute(text("PRAGMA table_info(versions)")).fetchall()
-                }
-                additions = [
-                    ("applicability", "TEXT NOT NULL DEFAULT ''"),
-                    ("state", "TEXT NOT NULL DEFAULT 'published'"),
-                    ("policy", "JSON"),
-                    ("effective_policy", "JSON"),
-                    ("updated_at", "TEXT NOT NULL DEFAULT ''"),
-                ]
-                for col, ddl in additions:
-                    if col not in cols:
-                        conn.execute(text(f"ALTER TABLE versions ADD COLUMN {col} {ddl}"))
+    with target.begin() as conn:
+        inspector = inspect(conn)
+        for table, additions in {
+            "versions": {
+                "applicability": "TEXT NOT NULL DEFAULT ''",
+                "state": "TEXT NOT NULL DEFAULT 'published'",
+                "policy": "JSON",
+                "effective_policy": "JSON",
+                "updated_at": "TEXT NOT NULL DEFAULT ''",
+            },
+            "turns": {"question": "TEXT NOT NULL DEFAULT ''"},
+        }.items():
+            if not inspector.has_table(table):
+                continue
+            columns = {col["name"] for col in inspector.get_columns(table)}
+            for name, ddl in additions.items():
+                if name not in columns:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    if name == "state" and "is_published" in columns:
+                        conn.execute(
+                            text("UPDATE versions SET state='retired' WHERE NOT is_published")
+                        )
+        if "versions" in Base.metadata.tables:
+            for index in Base.metadata.tables["versions"].indexes:
+                index.create(conn, checkfirst=True)
+
+
+@contextmanager
+def exclusive_instance(target: Engine) -> Iterator[None]:
+    """Recovery is global. Hold a separate lock for the entire serving lifetime."""
+    if target.dialect.name == "postgresql":
+        with target.connect() as conn:
+            if not conn.scalar(text("SELECT pg_try_advisory_lock(73542)")):
+                raise RuntimeError("Business database already in use")
+            conn.commit()
+            try:
+                yield
+            finally:
+                # Close physical session so no advisory lock returns to the pool.
+                conn.invalidate()
+    elif target.url.database in (None, "", ":memory:"):
+        yield
+    else:
+        with closing(sqlite3.connect(target.url.database + ".instance", timeout=0)) as guard:
+            try:
+                guard.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as exc:
+                raise RuntimeError("Business database already in use") from exc
+            yield
 
 
 @contextmanager

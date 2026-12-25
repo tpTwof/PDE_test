@@ -2,16 +2,26 @@
 
 import argparse
 import os
-import shutil
+import sys
 import tempfile
-from pathlib import Path
 
 
 def run() -> None:
+    if __name__ != "__main__" or "backend.core.config" in sys.modules:
+        raise RuntimeError("Run in a fresh CLI process")
     with tempfile.TemporaryDirectory() as folder:
-        os.environ["DATA_DIR"] = folder
+        os.environ.update(
+            DATA_DIR=folder, DATABASE_URL=" ", CHECKPOINTER_URL=" ", ROUTER_LLM_ENABLED="false"
+        )
         os.environ["ALLOW_EXTERNAL_QUERY"] = "true"
-        shutil.copyfile(Path("data") / "business.sqlite", Path(folder) / "business.sqlite")
+        os.environ.update(
+            DEMO_MODE="true",
+            SSO_ENABLED="false",
+            ADMIN_PASSWORD="",
+            ALLOW_PASSWORD_LOGIN="true",
+            COOKIE_SECURE="false",
+            EMBEDDING_PROVIDER="disabled",
+        )
         import json
 
         from fastapi.testclient import TestClient
@@ -23,6 +33,7 @@ def run() -> None:
         from backend.core.database import database, engine
         from backend.core.schema import new_id
         from backend.infrastructure.llm import structured
+        from backend.knowledge_base.ingestion.__main__ import main as ingest
         from backend.knowledge_base.model import Version
         from backend.main import app
 
@@ -37,6 +48,7 @@ def run() -> None:
 
         intent.structured = answer.structured = verify_call
         try:
+            ingest()
             with TestClient(app, headers={"origin": "http://testserver"}) as client:
                 pwd = new_id()
                 with database(write=True) as db:

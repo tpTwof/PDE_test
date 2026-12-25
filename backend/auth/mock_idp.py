@@ -40,6 +40,17 @@ _PRESETS = [
         "display_name": "李四",
         "department_id": "",
         "is_active": True,
+        "role": "",
+    },
+    {
+        "label": "系统管理员 · Admin（SSO）",
+        "desc": "具备系统管理员权限（成员管理与角色授权）",
+        "subject": "emp-admin-001",
+        "username": "sso_admin",
+        "display_name": "系统管理员（SSO）",
+        "department_id": "",
+        "is_active": True,
+        "role": "system_admin",
     },
 ]
 
@@ -304,6 +315,13 @@ def render_mock_idp_page(
               <option value="false">停用 / 离职（disabled）</option>
             </select>
           </div>
+          <div>
+            <label for="role">身份角色（role）</label>
+            <select id="role" name="role">
+              <option value="" selected>普通员工（默认）</option>
+              <option value="system_admin">系统管理员（system_admin）</option>
+            </select>
+          </div>
         </div>
         <div class="actions">
           <button type="submit" name="action" value="approve" class="btn-primary">授权并登录知页</button>
@@ -324,6 +342,7 @@ def render_mock_idp_page(
         document.getElementById("display_name").value = p.display_name;
         document.getElementById("department_id").value = p.department_id;
         document.getElementById("is_active").value = p.is_active ? "true" : "false";
+        document.getElementById("role").value = p.role || "";
         buttons.forEach((b) => b.classList.remove("preset-active"));
         btn.classList.add("preset-active");
       }});

@@ -1,12 +1,35 @@
 """Offline evaluation runner for P2 (acceptance, 3-channel Hit@3 comparison, concurrency)."""
 
 import json
+import math
+import os
 import statistics
+import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from itertools import cycle, islice
 from time import perf_counter
 from typing import Literal
 
 from fastapi.testclient import TestClient
+
+if __name__ == "__main__":
+    if "backend.core.config" in sys.modules:
+        raise RuntimeError("Run in a fresh CLI process")
+    _sandbox = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    os.environ.update(
+        DATA_DIR=_sandbox.name,
+        DATABASE_URL=" ",
+        CHECKPOINTER_URL=" ",
+        DEMO_MODE="true",
+        SSO_ENABLED="false",
+        ADMIN_PASSWORD="",
+        ALLOW_PASSWORD_LOGIN="true",
+        COOKIE_SECURE="false",
+        ROUTER_LLM_ENABLED="false",
+        ALLOW_EXTERNAL_QUERY="false",
+        EMBEDDING_PROVIDER="local",
+    )
 
 from backend.auth.schema import RequestContext, RoleAssignment, UserResponse
 from backend.chat.nodes.intent import extract_constraints
@@ -22,9 +45,13 @@ API = "/api/v1"
 def _parse_sse(raw: str) -> tuple[dict, list[dict], dict]:
     frames = raw.strip().split("\n\n")
     events = [(f.splitlines()[0][7:], json.loads(f.splitlines()[1][6:])) for f in frames]
+    if [name for name, _ in events] != ["start", *(["part"] * (len(events) - 2)), "done"]:
+        raise ValueError("Incomplete turn")
     start = events[0][1]
     done = events[-1][1]
     parts = [data for name, data in events[1:-1] if name == "part"]
+    if done["turn_id"] != start["turn_id"] or done["part_count"] != len(parts) or not parts:
+        raise ValueError("Inconsistent turn")
     return start, parts, done
 
 
@@ -48,12 +75,13 @@ def _user_context(user_id: str) -> RequestContext:
     )
 
 
-def _grant_evaluator(client: TestClient, sign_in_fn, user_ids: set[str]) -> dict[str, int]:
+def _grant_evaluator(
+    client: TestClient, sign_in_fn, user_ids: set[str], saved: dict[str, int]
+) -> None:
     client.cookies.clear()
     sign_in_fn(client, "admin")
     users = client.get(API + "/admin/users").json()["items"]
     by_id = {u["user_id"]: u for u in users}
-    saved: dict[str, int] = {}
     for uid in user_ids:
         u = by_id[uid]
         roles = [r for r in u["roles"] if r["role"] != "employee"]
@@ -66,7 +94,6 @@ def _grant_evaluator(client: TestClient, sign_in_fn, user_ids: set[str]) -> dict
             )
             assert res.status_code == 200, res.text
             saved[uid] = res.json()["revision"]
-    return saved
 
 
 def _restore_evaluator(client: TestClient, sign_in_fn, granted: dict[str, int]) -> None:
@@ -75,14 +102,19 @@ def _restore_evaluator(client: TestClient, sign_in_fn, granted: dict[str, int]) 
     client.cookies.clear()
     sign_in_fn(client, "admin")
     users = {u["user_id"]: u for u in client.get(API + "/admin/users").json()["items"]}
-    for uid in granted:
+    errors = []
+    for uid, revision in granted.items():
         u = users[uid]
         roles = [r for r in u["roles"] if r["role"] not in ("employee", "evaluator")]
-        client.patch(
+        response = client.patch(
             f"{API}/admin/users/{uid}",
-            headers={"X-Revision": str(u["revision"])},
+            headers={"X-Revision": str(revision)},
             json={"roles": roles},
         )
+        if response.status_code != 200:
+            errors.append(uid)
+    if errors:
+        raise RuntimeError(f"Could not restore roles for {errors}")
 
 
 def run_cases(
@@ -92,13 +124,14 @@ def run_cases(
 ) -> tuple[list[EvaluationResult], dict]:
     """Run all evaluation cases against the live TestClient and return per-case results + summary."""
     user_ids = {c.user_id for c in cases}
-    granted = _grant_evaluator(client, sign_in_fn, user_ids)
+    granted: dict[str, int] = {}
     results: list[EvaluationResult] = []
     total_fact_parts = 0
     cited_fact_parts = 0
     unauthorized_leaks = 0
 
     try:
+        _grant_evaluator(client, sign_in_fn, user_ids, granted)
         for case in cases:
             client.cookies.clear()
             sign_in_fn(client, case.user_id)
@@ -126,7 +159,18 @@ def run_cases(
             intent_ok = True
             routing_ok = True
             hit_checks: list[bool] = []
-            accepted = True
+            expected = sorted((e.turn_no, e.part_no) for e in case.expected)
+            accepted = all(
+                sorted(
+                    (turn, part["part_no"])
+                    for turn, pair in turns_data.items()
+                    for part in pair[index]
+                )
+                == expected
+                for index in (0, 1)
+            )
+            if case.category == "auth" and not accepted:
+                unauthorized_leaks += 1
 
             for exp in case.expected:
                 parts, traces = turns_data[exp.turn_no]
@@ -156,7 +200,9 @@ def run_cases(
                 else:
                     if part["citations"]:
                         accepted = False
-                    if case.category == "auth" and part["status"] != "no_evidence":
+                    if case.category == "auth" and (
+                        part["status"] != "no_evidence" or part["citations"] or trace["hits"]
+                    ):
                         unauthorized_leaks += 1
 
                 for fact in exp.facts:
@@ -170,13 +216,13 @@ def run_cases(
                     is_routing_correct=routing_ok,
                     has_hit_at_3=all(hit_checks) if hit_checks else None,
                     is_accepted=accepted,
-                    first_char_ms=latencies[0] if latencies else None,
+                    turn_latencies_ms=latencies,
                 )
             )
     finally:
         _restore_evaluator(client, sign_in_fn, granted)
 
-    lat_list = [r.first_char_ms for r in results if r.first_char_ms is not None]
+    lat_list = [ms for r in results for ms in r.turn_latencies_ms]
     hit_list = [r.has_hit_at_3 for r in results if r.has_hit_at_3 is not None]
     summary = {
         "total_cases": len(results),
@@ -188,7 +234,7 @@ def run_cases(
         if total_fact_parts
         else 1.0,
         "unauthorized_leaks": unauthorized_leaks,
-        "median_first_char_ms": int(statistics.median(lat_list)) if lat_list else 0,
+        "median_turn_ms": int(statistics.median(lat_list)) if lat_list else 0,
     }
     return results, summary
 
@@ -237,7 +283,7 @@ def compare_retrieval_channels(
 
 
 def benchmark_concurrency(client: TestClient, sign_in_fn, workers: int = 5) -> dict[str, int]:
-    """Run 5 concurrent single-turn requests and report median, P95, and failure count."""
+    """Run concurrent single-turn requests and report median, P95, and failure count."""
     questions = [
         "RLZY-2026-0029 表 1 申请时限是多久？",
         "RLZY-2026-0034 表 1 申请时限是多久？",
@@ -247,13 +293,11 @@ def benchmark_concurrency(client: TestClient, sign_in_fn, workers: int = 5) -> d
     ]
     client.cookies.clear()
     sign_in_fn(client, "employee")
-    sid = client.cookies["sid"]
 
     def worker(q: str) -> tuple[bool, int]:
         t0 = perf_counter()
         r = client.post(
             API + "/turns",
-            cookies={"sid": sid},
             headers={"Idempotency-Key": new_id()},
             json={"question": q},
         )
@@ -261,12 +305,13 @@ def benchmark_concurrency(client: TestClient, sign_in_fn, workers: int = 5) -> d
         return r.status_code == 200 and "event: done" in r.text, ms
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        outcomes = list(pool.map(worker, questions[:workers]))
+        outcomes = list(pool.map(worker, islice(cycle(questions), workers)))
     latencies = sorted(ms for _, ms in outcomes)
     failures = sum(1 for ok, _ in outcomes if not ok)
-    p95_idx = max(0, int(len(latencies) * 0.95) - 1)
+    p95_idx = max(0, math.ceil(len(latencies) * 0.95) - 1)
     return {
         "workers": workers,
+        "samples": len(outcomes),
         "median_ms": int(statistics.median(latencies)) if latencies else 0,
         "p95_ms": latencies[p95_idx] if latencies else 0,
         "failures": failures,
@@ -274,7 +319,15 @@ def benchmark_concurrency(client: TestClient, sign_in_fn, workers: int = 5) -> d
 
 
 def main() -> None:
-    """Run full 52-case evaluation + 3-channel comparison against data/ (with local BGE)."""
+    """Run on a disposable corpus with local BGE."""
+    if __name__ != "__main__":
+        raise RuntimeError("Run as python -m tests.evaluation.runner")
+    from backend.infrastructure.embedding import get_embedding_provider
+    from backend.knowledge_base.ingestion.__main__ import main as ingest
+    from backend.knowledge_base.ingestion.embed import index_versions
+
+    ingest()
+    index_versions(get_embedding_provider())
     from backend.main import app
 
     cases = build_cases()
@@ -287,7 +340,7 @@ def main() -> None:
     from backend.core.config import settings
 
     acct_file = settings.data_dir / "accounts.txt"
-    if acct_file.exists():
+    with TestClient(app, headers={"origin": "http://testserver"}) as client:
         accounts = dict(line.split() for line in acct_file.read_text().splitlines() if line.strip())
 
         def sign_in_local(c: TestClient, username: str) -> None:
@@ -297,14 +350,19 @@ def main() -> None:
             )
             assert r.status_code == 200
 
-        with TestClient(app, headers={"origin": "http://testserver"}) as client:
-            _, summary = run_cases(cases, client, sign_in_local)
-            conc = benchmark_concurrency(client, sign_in_local, workers=5)
-            print("End-to-end summary:")
-            print(json.dumps(summary, ensure_ascii=False, indent=2))
-            print("Concurrency (5 workers):")
-            print(json.dumps(conc, ensure_ascii=False, indent=2))
+        _, summary = run_cases(cases, client, sign_in_local)
+        conc = benchmark_concurrency(client, sign_in_local, workers=5)
+        print("End-to-end summary:")
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        print("Concurrency (5 workers):")
+        print(json.dumps(conc, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    from backend.core.database import engine
+
+    try:
+        main()
+    finally:
+        engine.dispose()
+        _sandbox.cleanup()

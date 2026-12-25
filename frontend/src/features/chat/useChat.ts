@@ -1,3 +1,4 @@
+import { clearSubmittedDraft, restoreDraft } from "./requests.ts";
 import { useEffect, useRef, useState } from "react";
 import * as api from "../../api/client";
 import { createTurn } from "../../api/stream";
@@ -67,7 +68,7 @@ export function useChat() {
     const abort = new AbortController();
     controller.current = abort;
     setPending(question);
-    setInput("");
+    setInput((draft) => clearSubmittedDraft(draft, question));
     setError("");
     setRetry(undefined);
     let start: T["TurnStartedEvent"] | undefined;
@@ -116,13 +117,13 @@ export function useChat() {
         }
       }
       if (abort.signal.aborted) {
-        setInput(question);
+        setInput((draft) => restoreDraft(draft, question));
         setError("已停止回答");
       } else {
         fail(e);
         if (!(e instanceof api.ApiError) || e.status >= 500)
           setRetry({ request, key });
-        else setInput(question);
+        else setInput((draft) => restoreDraft(draft, question));
       }
     } finally {
       controller.current = null;

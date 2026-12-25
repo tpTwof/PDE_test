@@ -1,3 +1,4 @@
+import json
 import re
 from hashlib import sha256
 from pathlib import Path
@@ -7,9 +8,9 @@ from zipfile import ZipFile
 from lxml.etree import fromstring
 
 from backend.core.config import ROOT
-from backend.core.database import Base, database, engine
+from backend.core.database import database, engine, ensure_schema
 
-from ..policy import BASES, EMPLOYEE_DOCUMENTS
+from ..policy import BASES
 from ..repository import import_version
 from ..schema import DocumentVersion
 from .parsers import DOCX, parse_document
@@ -38,24 +39,29 @@ def metadata(path: Path, kb_id: str) -> DocumentVersion:
 
 
 def main() -> None:
-    Base.metadata.create_all(engine)
+    ensure_schema(engine)
+    manifest = json.loads(Path(__file__).with_name("seed_manifest.json").read_text(encoding="utf8"))
+    if set(manifest) != set(BASES):
+        raise ValueError("Incomplete knowledge base manifest")
     seen = set()
     with database(write=True):
-        for key, name in BASES.items():
+        for key, batch in manifest.items():
+            name = batch["directory"]
+            grants = batch["readers"]
             files = sorted(
                 f
                 for f in (ROOT / "比赛知识库" / name).glob("*.docx")
                 if not f.name.startswith("~$")
             )
-            if len(files) != {"hr": 22, "finance": 23}[key]:
+            if not grants or len(files) != len(grants):
                 raise ValueError(f"{name} 文件数不符")
             count = 0
             for path in files:
                 doc = metadata(path, key)
-                if doc.document_no in seen:
+                if doc.document_no in seen or doc.document_no not in grants:
                     raise ValueError(doc.document_no)
                 seen.add(doc.document_no)
-                readers = [key] + (["employees"] if doc.document_no in EMPLOYEE_DOCUMENTS else [])
+                readers = grants[doc.document_no]
                 with path.open("rb") as file:
                     count += import_version(
                         doc,
@@ -64,7 +70,7 @@ def main() -> None:
                         parse_document(file, DOCX),
                     )
             print(name, len(files), count, flush=True)
-        if len(seen) != 45 or not EMPLOYEE_DOCUMENTS <= seen:
+        if not seen:
             raise ValueError("首批文件不完整")
 
 

@@ -3,11 +3,27 @@ name = "enterprise-knowledge"
 version = "0.1.0"
 requires-python = ">=3.12,<3.15"
 dependencies = [
- "fastapi>=0.119,<1","uvicorn>=0.35","pydantic-settings>=2.10","sqlalchemy>=2,<3",
- "aiosqlite","lxml","openai","langchain-core>=1,<2","python-docx>=1.2","langgraph>=1,<2","langgraph-checkpoint-sqlite>=3,<4",
- "langchain-deepseek>=1,<2","rank-bm25>=0.2.2","anyio>=4","pwdlib[argon2]>=0.2",
- "fastembed>=0.10","numpy>=2",
- "psycopg[binary,pool]>=3.2","langgraph-checkpoint-postgres>=2.0","python-multipart>=0.0.20"
+ "fastapi>=0.119,<1",
+ "uvicorn>=0.35",
+ "pydantic-settings>=2.10",
+ "sqlalchemy>=2,<3",
+ "aiosqlite",
+ "lxml",
+ "openai",
+ "langchain-core>=1,<2",
+ "python-docx>=1.2",
+ "langgraph>=1,<2",
+ "langgraph-checkpoint-sqlite>=3,<4",
+ "langchain-deepseek>=1,<2",
+ "rank-bm25>=0.2.2",
+ "anyio>=4",
+ "pwdlib[argon2]>=0.2",
+ "fastembed>=0.10",
+ "numpy>=2",
+ "psycopg[binary,pool]>=3.2",
+ "langgraph-checkpoint-postgres>=2.0",
+ "python-multipart>=0.0.20",
+ "pyjwt[crypto]>=2.12",
 ]
 [dependency-groups]
 dev = ["pytest","httpx","ruff","jsonschema"]
