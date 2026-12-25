@@ -8,14 +8,14 @@ from ..schema import DocumentVersion, Evidence, RetrievalHit
 
 
 def fuse_rankings(
-    keyword: list[RetrievalHit], vector: list[RetrievalHit], *, k: int = 60
+    keyword: list[RetrievalHit], vector: list[RetrievalHit], *, k: int = 60, top_k: int = 20
 ) -> list[RetrievalHit]:
-    """Reciprocal Rank Fusion over keyword and vector top-10 lists.
+    """Reciprocal Rank Fusion over keyword and vector top-K lists.
 
     Score = sum(1 / (k + rank)) with 0 when absent. Ties break by evidence_id ascending.
     """
     merged: dict[str, dict] = {}
-    for hit in keyword[:10]:
+    for hit in keyword[:top_k]:
         if hit.keyword_rank is None:
             continue
         entry = merged.setdefault(
@@ -30,7 +30,7 @@ def fuse_rankings(
         )
         if entry["keyword_rank"] is None or hit.keyword_rank < entry["keyword_rank"]:
             entry["keyword_rank"] = hit.keyword_rank
-    for hit in vector[:10]:
+    for hit in vector[:top_k]:
         if hit.vector_rank is None:
             continue
         entry = merged.setdefault(
@@ -79,7 +79,9 @@ def matches_title(text: str, field: str) -> bool:
 
 
 def narrow_documents(docs: list[DocumentVersion], text: str) -> list[DocumentVersion]:
-    kind = re.search("手册|指引|台账|实施方案|操作流程", text)
+    kind = re.search(
+        r"作业手册|工作指引|台账记录|实施方案|操作流程|手册|指引|台账(?!维护|登记|更新|建立)", text
+    )
     if kind:
         docs = [doc for doc in docs if kind[0] in doc.kind]
     for field in ("topic", "kind"):
@@ -92,6 +94,7 @@ def narrow_documents(docs: list[DocumentVersion], text: str) -> list[DocumentVer
 class KeywordRetriever(BaseRetriever):
     rows: list[Evidence]
     titles: dict[str, str]
+    top_k: int = 20
 
     def _get_relevant_documents(self, query: str) -> list[Document]:
         corpus = [tokens(r.original) for r in self.rows]
@@ -132,4 +135,4 @@ class KeywordRetriever(BaseRetriever):
             if term_set.intersection(corpus[i])
             and not re.match(r"^第\d+章\s", self.rows[i].original)
             and not self.rows[i].original.startswith(("图 ", "表 "))
-        ][:10]
+        ][: self.top_k]

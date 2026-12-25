@@ -99,3 +99,32 @@ def test_table_model_column_selection(client: TestClient, monkeypatch: pytest.Mo
     finally:
         with database(write=True) as db:
             db.get(Version, vid).can_generate_externally = False
+
+
+def test_external_intent_refinement_and_guardrails(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.core.config import settings
+
+    seen_payloads: list[str] = []
+    mode = "valid"
+
+    async def fake_refine(schema: type, instruction: str, payload: str) -> IntentResult:
+        assert schema is IntentResult
+        seen_payloads.append(payload)
+        if mode == "unauthorized_kb":
+            return IntentResult(intent="lookup", kb_ids=["secret_kb"])
+        return IntentResult(intent="explain", kb_ids=["finance"])
+
+    monkeypatch.setattr(intent, "structured", fake_refine)
+    monkeypatch.setattr(settings, "allow_external_query", True)
+
+    # Valid refinement with authorized KB
+    part = submit(client, "费用报销工作指引适用范围")
+    assert part["status"] == "evidence_only" and len(seen_payloads) == 1
+    assert "授权知识库" in seen_payloads[0]
+
+    # Unauthorized KB returned by external model -> safely downgraded to clarify (unclear)
+    mode = "unauthorized_kb"
+    blocked = submit(client, "费用报销工作指引适用范围")
+    assert blocked["status"] == "clarify" and blocked["citations"] == []

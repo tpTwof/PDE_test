@@ -121,7 +121,7 @@ def retrieve_evidence(
         kw_ranked = rows
     keyword_hits = [
         RetrievalHit(evidence_id=r.evidence_id, version_id=r.version_id, keyword_rank=i)
-        for i, r in enumerate(kw_ranked[:10], 1)
+        for i, r in enumerate(kw_ranked[:20], 1)
     ]
 
     if is_exact or channel == "keyword":
@@ -164,7 +164,7 @@ def retrieve_evidence(
                 q_vec,
                 version_ids,
                 provider.model_name,
-                top_k=10,
+                top_k=20,
                 allowed_evidence_ids=set(row_map),
             )
             vector_hits = [

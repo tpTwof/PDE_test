@@ -353,10 +353,18 @@ def resolve_queries(
     return queries
 
 
-async def refine_intent(query: Subquery, catalog: list[KnowledgeBaseEntry]) -> Subquery:
-    directory = [(base.kb_id, base.scope) for base in catalog]
+async def refine_intent(
+    query: Subquery,
+    catalog: list[KnowledgeBaseEntry],
+    recent_history: list[str] | None = None,
+) -> Subquery:
+    directory = [(base.kb_id, base.name, base.scope) for base in catalog]
+    payload_parts = [f"授权知识库：{directory}"]
+    if recent_history:
+        payload_parts.append(f"近期提问：{' | '.join(recent_history[-4:])}")
+    payload_parts.append(f"当前子问：{query.text}")
     try:
-        result = await structured(IntentResult, INTENT, f"{directory} 问题：{query.text}")
+        result = await structured(IntentResult, INTENT, "\n".join(payload_parts))
     except (ValueError, OutputParserException, OpenAIError, TimeoutError):
         return query.model_copy(update={"intent": "unclear"})
     if not set(result.kb_ids) <= {base.kb_id for base in catalog}:
@@ -370,11 +378,15 @@ async def analyze_intent(state: ChatState, runtime: Runtime[RequestContext]) -> 
     recheck(ctx)
     catalog = knowledge.list_visible_bases(ctx)
     queries = resolve_queries(state, ctx, catalog)
-    if ctx.can_send_query_externally:
+    if ctx.can_send_query_externally and catalog:
+        trimmed = trim_history_messages(list(state.get("messages", [])))
+        recent_questions = [m.text.strip() for m in trimmed[:-1] if m.type == "human" and m.text]
         refined: list[Subquery] = []
         for q in queries:
-            if q.kb_ids and q.intent in ("lookup", "explain", "compare"):
-                q = await refine_intent(q, catalog)
+            if q.intent in ("lookup", "explain", "compare", "unclear") and (
+                q.kb_ids or q.intent == "unclear"
+            ):
+                q = await refine_intent(q, catalog, recent_questions)
             refined.append(q)
         queries = refined
     return {

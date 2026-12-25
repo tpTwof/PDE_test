@@ -8,7 +8,7 @@ from backend.infrastructure import embedding, vector_store
 from backend.knowledge_base import repository as kb_repo
 from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.ingestion.embed import build_index_text, is_indexable_fragment
-from backend.knowledge_base.retrieval.search import fuse_rankings
+from backend.knowledge_base.retrieval.search import fuse_rankings, narrow_documents
 from backend.knowledge_base.schema import DocumentVersion, Evidence, EvidenceLocation, RetrievalHit
 
 
@@ -76,6 +76,40 @@ def test_fuse_rankings_rrf_formula_and_tiebreak() -> None:
     # e-d (1/61) > e-c (1/63)
     assert [h.evidence_id for h in fused[2:]] == ["e-d", "e-c"]
     assert fused[2].keyword_rank is None and fused[2].vector_rank == 1
+
+
+def test_narrow_documents_avoids_body_ledger_false_filter() -> None:
+    guide = DocumentVersion(
+        kb_id="finance",
+        document_id="d1",
+        version_id="v1",
+        document_no="CWB-2026-0018",
+        title="资金管理工作指引",
+        version="V1.0",
+        factory="未标工厂",
+        topic="资金管理",
+        kind="工作指引",
+    )
+    manual = DocumentVersion(
+        kb_id="hr",
+        document_id="d2",
+        version_id="v2",
+        document_no="RLZY-2026-0024",
+        title="离职管理作业手册",
+        version="V1.0",
+        factory="未标工厂",
+        topic="离职管理",
+        kind="作业手册",
+    )
+    assert [
+        d.document_no for d in narrow_documents([guide, manual], "资金管理的台账维护谁来做？")
+    ] == ["CWB-2026-0018"]
+    assert [
+        d.document_no
+        for d in narrow_documents([guide, manual], "离职管理由谁负责具体实施和台账维护？")
+    ] == ["RLZY-2026-0024"]
+    # Explicit document-type reference still filters out non-ledger docs
+    assert narrow_documents([guide], "资金台账表1申请岗位") == []
 
 
 def test_cleaning_and_context_text() -> None:
