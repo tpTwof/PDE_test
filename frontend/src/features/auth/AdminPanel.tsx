@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Check, Copy, KeyRound, ShieldCheck, UserCheck, Users } from "lucide-react";
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Search,
+  ShieldCheck,
+  UserCheck,
+  Users,
+} from "lucide-react";
 import * as api from "../../api/client";
 import { Dialog } from "../../components/Dialog";
 
@@ -58,10 +66,22 @@ export default function AdminPanel({
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [userQuery, setUserQuery] = useState("");
 
   const deptMap = Object.fromEntries(
     departments.map((d) => [d.department_id, d.name]),
   );
+  const filteredUsers = userQuery.trim()
+    ? users.filter((u) => {
+        const q = userQuery.trim().toLowerCase();
+        return (
+          u.display_name.toLowerCase().includes(q) ||
+          u.username.toLowerCase().includes(q) ||
+          (u.department_name ?? "").toLowerCase().includes(q)
+        );
+      })
+    : users;
 
   const loadAll = useCallback(async () => {
     setError("");
@@ -133,7 +153,9 @@ export default function AdminPanel({
       }
       await api.updateUser(editing.user_id, editing.revision, body);
       const isSelf = editing.user_id === currentUserId;
+      const savedName = editing.display_name;
       setEditing(null);
+      setNotice(`已更新成员「${savedName}」的部门与权限配置。`);
       await loadAll();
       if (isSelf) onSelfUpdated();
     } catch (err) {
@@ -157,6 +179,11 @@ export default function AdminPanel({
       if (decision === "approved" && dept) body.department_id = dept;
       if (note) body.note = note;
       await api.reviewRegistrationRequest(req.request_id, req.revision, body);
+      setNotice(
+        decision === "approved"
+          ? `已批准「${req.display_name}」的注册申请。`
+          : `已驳回「${req.display_name}」的注册申请。`,
+      );
       await loadAll();
     } catch (err) {
       setError(err instanceof api.ApiError ? err.message : "审核操作失败");
@@ -192,44 +219,68 @@ export default function AdminPanel({
 
   return (
     <Dialog title="成员与权限管理" close={onClose} wide>
-      <div className="adminPanel">
-        <div className="tabs" role="tablist">
+      <div className="panelShell">
+        <div className="morphTabs" role="tablist" aria-label="成员管理分类">
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === "users"}
             className={tab === "users" ? "active" : ""}
-            onClick={() => setTab("users")}
+            onClick={() => {
+              setTab("users");
+              setNotice("");
+              setError("");
+            }}
           >
             <Users size={15} />
-            成员 ({users.length})
+            <span>成员 ({users.length})</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === "requests"}
             className={tab === "requests" ? "active" : ""}
-            onClick={() => setTab("requests")}
+            onClick={() => {
+              setTab("requests");
+              setNotice("");
+              setError("");
+            }}
           >
             <UserCheck size={15} />
-            注册审核
+            <span>注册审核</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === "invitations"}
             className={tab === "invitations" ? "active" : ""}
-            onClick={() => setTab("invitations")}
+            onClick={() => {
+              setTab("invitations");
+              setNotice("");
+              setError("");
+            }}
           >
             <KeyRound size={15} />
-            邀请码
+            <span>邀请码</span>
           </button>
         </div>
 
         {error && (
-          <div className="error" role="alert">
+          <div className="error alertError panelAlert" role="alert">
             {error}
           </div>
         )}
+        {notice && (
+          <div className="success panelAlert" role="status">
+            {notice}
+          </div>
+        )}
 
-        {tab === "users" && (
-          <div className="adminList">
-            {editing ? (
-              <form className="adminForm" onSubmit={saveUser}>
+        <div className="panelContent">
+          {tab === "users" && (
+            <div className="adminList">
+              {editing ? (
+                <form className="adminForm" onSubmit={saveUser}>
                 <h4>
                   编辑成员：{editing.display_name} ({editing.username})
                 </h4>
@@ -319,32 +370,52 @@ export default function AdminPanel({
                   </button>
                   <button className="primary" disabled={busy}>
                     <ShieldCheck size={16} />
-                    保存授权
+                    {busy ? "正在保存…" : "保存授权"}
                   </button>
                 </div>
               </form>
             ) : (
-              users.map((u) => (
-                <div key={u.user_id} className="adminRow">
-                  <div>
-                    <strong>
-                      {u.display_name}
-                      <small>
-                        @{u.username}
-                        {u.is_demo ? " · 演示" : ""}
-                        {u.status === "disabled" ? " · 已停用" : ""}
-                      </small>
-                    </strong>
-                    <small>
-                      {u.department_name || "未分配部门"} ·{" "}
-                      {formatRoles(u.roles, deptMap)}
-                    </small>
-                  </div>
-                  <button type="button" onClick={() => startEdit(u)}>
-                    调整
-                  </button>
+              <>
+                <div className="searchBox">
+                  <Search size={15} />
+                  <input
+                    value={userQuery}
+                    onChange={(e) => setUserQuery(e.target.value)}
+                    placeholder="按姓名、账号或部门筛选成员…"
+                    aria-label="筛选成员"
+                  />
                 </div>
-              ))
+                {filteredUsers.map((u) => (
+                  <div key={u.user_id} className="adminRow">
+                    <div className="adminRowInfo">
+                      <div className="itemCardTitle">
+                        <strong>{u.display_name}</strong>
+                        <small>@{u.username}</small>
+                        {u.is_demo && (
+                          <span className="badge neutral">演示</span>
+                        )}
+                        {u.status === "disabled" && (
+                          <span className="badge danger">已停用</span>
+                        )}
+                      </div>
+                      <small>
+                        {u.department_name || "未分配部门"} ·{" "}
+                        {formatRoles(u.roles, deptMap)}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="btnSm"
+                      onClick={() => startEdit(u)}
+                    >
+                      调整
+                    </button>
+                  </div>
+                ))}
+                {!filteredUsers.length && (
+                  <p className="panelEmpty">未找到匹配的成员记录。</p>
+                )}
+              </>
             )}
           </div>
         )}
@@ -480,6 +551,7 @@ export default function AdminPanel({
             )}
           </form>
         )}
+        </div>
       </div>
     </Dialog>
   );

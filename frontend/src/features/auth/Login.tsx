@@ -74,6 +74,7 @@ export default function Login({
     sso_enabled: false,
     allow_password_login: true,
   });
+  const [configLoading, setConfigLoading] = useState(true);
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -93,7 +94,10 @@ export default function Login({
           setMode("login");
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setConfigLoading(false);
+      });
     return () => {
       active = false;
     };
@@ -190,25 +194,34 @@ export default function Login({
         <Landscape />
       </section>
       <div className="sign">
-        {!authConfig.allow_password_login ? (
+        {configLoading ? (
+          <div className="sso-only configLoading" aria-live="polite">
+            <Brand />
+            <h2>登录知页</h2>
+            <p>正在加载企业认证配置…</p>
+          </div>
+        ) : !authConfig.allow_password_login ? (
           <div className="sso-only">
             <Brand />
             <h2>登录知页</h2>
             <p>当前环境已启用企业单点登录，请通过企业统一身份门禁进入</p>
-            <div className="error" role="alert">
-              {error}
-            </div>
+            {error && (
+              <div className="error alertError" role="alert">
+                {error}
+              </div>
+            )}
             {authConfig.sso_enabled ? (
               <button
                 type="button"
                 className="primary"
                 onClick={() => window.location.assign("/api/v1/auth/sso")}
               >
+                <KeyRound size={18} />
                 使用企业单点登录（SSO）
                 <ArrowRight />
               </button>
             ) : (
-              <div className="error" role="alert">
+              <div className="error alertError" role="alert">
                 当前环境未启用任何可用登录方式，请联系系统管理员
               </div>
             )}
@@ -268,27 +281,26 @@ export default function Login({
                 {show ? <EyeOff /> : <Eye />}
               </button>
             </div>
-            <div className="error" role="alert">
-              {error}
-            </div>
+            {error && (
+              <div className="error alertError" role="alert">
+                {error}
+              </div>
+            )}
             <button className="primary" disabled={busy}>
               {busy ? "正在登录…" : "登录"}
               <ArrowRight />
             </button>
             {authConfig.sso_enabled && (
-              <a
-                href="/api/v1/auth/sso"
-                style={{
-                  display: "block",
-                  textAlign: "center",
-                  marginTop: 12,
-                  fontSize: 13,
-                  color: "var(--accent, #0d5148)",
-                  textDecoration: "none",
-                }}
-              >
-                使用企业单点登录（SSO）
-              </a>
+              <>
+                <div className="authDivider" aria-hidden="true">
+                  <span>或</span>
+                </div>
+                <a className="ssoBtn" href="/api/v1/auth/sso">
+                  <KeyRound size={17} />
+                  <span>使用企业单点登录（SSO）</span>
+                  <ArrowRight size={16} />
+                </a>
+              </>
             )}
           </form>
         ) : (
@@ -421,9 +433,11 @@ export default function Login({
                 {notice}
               </div>
             )}
-            <div className="error" role="alert">
-              {error}
-            </div>
+            {error && (
+              <div className="error alertError" role="alert">
+                {error}
+              </div>
+            )}
             <button className="primary" disabled={busy}>
               {busy
                 ? "正在提交…"

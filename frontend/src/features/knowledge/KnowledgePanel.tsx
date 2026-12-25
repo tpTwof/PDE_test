@@ -1,15 +1,35 @@
 import { useEffect, useState, type FormEvent } from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  FolderOpen,
+  MessageSquareText,
+  Upload,
+} from "lucide-react";
 import * as api from "../../api/client";
 import { Dialog } from "../../components/Dialog";
 
 type T = api.Types;
 
-const STATE_LABELS: Record<T["DocumentVersion"]["state"], string> = {
-  processing: "解析中",
-  draft: "草稿",
-  published: "已发布",
-  retired: "已撤回",
-  failed: "失败",
+const STATE_META: Record<
+  T["DocumentVersion"]["state"],
+  { label: string; tone: "neutral" | "info" | "success" | "warn" | "danger" }
+> = {
+  processing: { label: "解析中", tone: "info" },
+  draft: { label: "草稿", tone: "warn" },
+  published: { label: "已发布", tone: "success" },
+  retired: { label: "已撤回", tone: "neutral" },
+  failed: { label: "失败", tone: "danger" },
+};
+
+const FEEDBACK_STATE_META: Record<
+  string,
+  { label: string; tone: "warn" | "success" | "neutral" }
+> = {
+  open: { label: "待处理", tone: "warn" },
+  resolved: { label: "已处理", tone: "success" },
+  dismissed: { label: "无需修改", tone: "neutral" },
 };
 
 export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
@@ -19,6 +39,8 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
   const [versions, setVersions] = useState<T["DocumentVersion"][]>([]);
   const [feedbacks, setFeedbacks] = useState<T["FeedbackItemResponse"][]>([]);
   const [stateFilter, setStateFilter] = useState<string>("");
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -33,6 +55,12 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
     canEmbed: boolean;
     canGenerate: boolean;
   }>();
+  const [retireTarget, setRetireTarget] = useState<T["DocumentVersion"]>();
+  const [resolveTarget, setResolveTarget] = useState<{
+    item: T["FeedbackItemResponse"];
+    state: "resolved" | "dismissed";
+    note: string;
+  }>();
 
   useEffect(() => {
     api
@@ -41,16 +69,21 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
         setKbs(res.items);
         if (res.items.length) setKbId(res.items[0].kb_id);
       })
-      .catch((e) => setError(e instanceof api.ApiError ? e.message : "加载知识库失败"));
+      .catch((e) =>
+        setError(e instanceof api.ApiError ? e.message : "加载知识库失败"),
+      );
   }, []);
 
   async function reload(targetKb = kbId, targetTab = tab, filter = stateFilter) {
     if (!targetKb) return;
+    setLoading(true);
     setError("");
     try {
       if (targetTab === "versions") {
         const res = await api.listDocumentVersions(targetKb, {
-          state: (filter || undefined) as T["DocumentVersion"]["state"] | undefined,
+          state: (filter || undefined) as
+            | T["DocumentVersion"]["state"]
+            | undefined,
         });
         setVersions(res.items);
       } else {
@@ -59,6 +92,8 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
       }
     } catch (e) {
       setError(e instanceof api.ApiError ? e.message : "读取数据失败");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -84,12 +119,17 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
     setError("");
     setNotice("");
     try {
-      const job = await api.uploadDocumentVersion(kbId, form, crypto.randomUUID());
+      const job = await api.uploadDocumentVersion(
+        kbId,
+        form,
+        crypto.randomUUID(),
+      );
       setNotice(`已提交导入任务（${job.job_id.slice(0, 8)}），正在解析…`);
       const done = await pollJob(job.job_id);
       if (done.state === "succeeded") {
         setNotice("文档已解析为草稿，请核对切片并配置发布策略。");
         formEl.reset();
+        setUploadOpen(false);
       } else {
         setError(done.error?.message ?? "文档导入失败");
       }
@@ -122,11 +162,15 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
         .split(/[,，\s]+/)
         .map((x) => x.trim())
         .filter(Boolean);
-      await api.replaceDocumentPolicy(policyEdit.version.version_id, policyEdit.version.revision, {
-        reader_group_ids: readers,
-        can_embed_externally: policyEdit.canEmbed,
-        can_generate_externally: policyEdit.canGenerate,
-      });
+      await api.replaceDocumentPolicy(
+        policyEdit.version.version_id,
+        policyEdit.version.revision,
+        {
+          reader_group_ids: readers,
+          can_embed_externally: policyEdit.canEmbed,
+          can_generate_externally: policyEdit.canGenerate,
+        },
+      );
       setPolicyEdit(undefined);
       setNotice("策略已更新（收权立即生效，放宽需发布后生效）。");
       await reload();
@@ -162,16 +206,16 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function handleRetire(ver: T["DocumentVersion"]) {
-    if (!window.confirm(`确认撤回 ${ver.document_no} ${ver.version}？撤回后立即不可检索与回看。`)) {
-      return;
-    }
+  async function confirmRetire() {
+    if (!retireTarget || busy) return;
+    const target = retireTarget;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await api.retireDocumentVersion(ver.version_id, ver.revision);
-      setNotice(`已撤回 ${ver.document_no} ${ver.version}。`);
+      await api.retireDocumentVersion(target.version_id, target.revision);
+      setRetireTarget(undefined);
+      setNotice(`已撤回 ${target.document_no} ${target.version}。`);
       await reload();
     } catch (e) {
       setError(e instanceof api.ApiError ? e.message : "撤回失败");
@@ -180,22 +224,29 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function handleResolve(
-    item: T["FeedbackItemResponse"],
-    state: "resolved" | "dismissed",
-  ) {
-    const note = window.prompt(
-      state === "resolved" ? "请输入处理说明（如已更新版本）：" : "请输入驳回/忽略说明：",
-      state === "resolved" ? "已核对并处理" : "经核对无需调整制度",
-    );
-    if (!note || !note.trim()) return;
+  async function submitResolve(event: FormEvent) {
+    event.preventDefault();
+    if (!resolveTarget || busy) return;
+    const trimmed = resolveTarget.note.trim();
+    if (!trimmed) return;
     setBusy(true);
     setError("");
+    setNotice("");
     try {
-      await api.resolveFeedback(item.feedback_id, item.revision, {
-        state,
-        note: note.trim(),
-      });
+      await api.resolveFeedback(
+        resolveTarget.item.feedback_id,
+        resolveTarget.item.revision,
+        {
+          state: resolveTarget.state,
+          note: trimmed,
+        },
+      );
+      setResolveTarget(undefined);
+      setNotice(
+        resolveTarget.state === "resolved"
+          ? "反馈已标记为处理完成。"
+          : "反馈已标记为无需修改。",
+      );
       await reload(kbId, "feedback");
     } catch (e) {
       setError(e instanceof api.ApiError ? e.message : "更新反馈状态失败");
@@ -205,217 +256,345 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Dialog title="知识治理与反馈处理" close={onClose}>
-      <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center" }}>
-        <select value={kbId} onChange={(e) => setKbId(e.target.value)} aria-label="选择知识库">
-          {kbs.map((kb) => (
-            <option key={kb.kb_id} value={kb.kb_id}>
-              {kb.name} ({kb.kb_id})
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className={tab === "versions" ? "primary" : ""}
-          onClick={() => setTab("versions")}
-        >
-          版本治理
-        </button>
-        <button
-          type="button"
-          className={tab === "feedback" ? "primary" : ""}
-          onClick={() => setTab("feedback")}
-        >
-          答复反馈
-        </button>
-      </div>
-
-      {error && (
-        <div className="error" role="alert" style={{ marginBottom: 8 }}>
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="success" role="status" style={{ marginBottom: 8 }}>
-          {notice}
-        </div>
-      )}
-
-      {tab === "versions" ? (
-        <div>
-          <form
-            onSubmit={handleUpload}
-            style={{
-              display: "grid",
-              gap: 6,
-              padding: 10,
-              border: "1px solid var(--line, #e2e8f0)",
-              borderRadius: 8,
-              marginBottom: 12,
-            }}
-          >
-            <strong>导入新版本（DOCX，≤10 MiB）</strong>
-            <input type="file" name="file" accept=".docx" required />
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-              <input name="document_no" placeholder="文件编号（如 RLZY-2026-9901）" required />
-              <input name="version" placeholder="版本（如 V1.0）" required />
-            </div>
-            <input name="title" placeholder="文档标题" required />
-            <input name="applicability" placeholder="适用范围（如 全体员工）" required />
-            <button className="primary" disabled={busy || !kbId}>
-              上传并解析草稿
-            </button>
-          </form>
-
-          <div style={{ marginBottom: 8, display: "flex", gap: 8, alignItems: "center" }}>
-            <small>状态筛选：</small>
+    <Dialog title="知识治理与反馈处理" close={onClose} wide>
+      <div className="panelShell">
+        <div className="panelHeaderBar">
+          <div className="kbSelectWrap">
+            <FolderOpen size={16} />
             <select
-              value={stateFilter}
-              onChange={(e) => setStateFilter(e.target.value)}
-              aria-label="筛选状态"
+              value={kbId}
+              onChange={(e) => {
+                setKbId(e.target.value);
+                setNotice("");
+                setError("");
+              }}
+              aria-label="选择知识库"
             >
-              <option value="">全部</option>
-              <option value="draft">草稿</option>
-              <option value="published">已发布</option>
-              <option value="processing">解析中</option>
-              <option value="retired">已撤回</option>
-              <option value="failed">失败</option>
+              {kbs.map((kb) => (
+                <option key={kb.kb_id} value={kb.kb_id}>
+                  {kb.name} ({kb.kb_id})
+                </option>
+              ))}
             </select>
           </div>
-
-          <div style={{ maxHeight: 320, overflow: "auto", display: "grid", gap: 8 }}>
-            {versions.map((v) => (
-              <div
-                key={v.version_id}
-                style={{
-                  border: "1px solid var(--line, #e2e8f0)",
-                  borderRadius: 8,
-                  padding: 10,
-                  fontSize: 13,
-                }}
-              >
-                <div>
-                  <strong>
-                    {v.document_no} · {v.version}
-                  </strong>{" "}
-                  [{STATE_LABELS[v.state]}] (r{v.revision})
-                </div>
-                <div>{v.title}</div>
-                <small style={{ display: "block", opacity: 0.8 }}>
-                  生效读组：{v.effective_policy.reader_group_ids.join(", ") || "无"} ｜ 拟发布读组：
-                  {v.policy.reader_group_ids.join(", ") || "无"}
-                </small>
-                <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
-                  {(v.state === "draft" || v.state === "published") && (
-                    <>
-                      <button type="button" onClick={() => void openEvidence(v)}>
-                        核对切片
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPolicyEdit({
-                            version: v,
-                            readers: v.policy.reader_group_ids.join(", "),
-                            canEmbed: v.policy.can_embed_externally,
-                            canGenerate: v.policy.can_generate_externally,
-                          })
-                        }
-                      >
-                        配置策略
-                      </button>
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={busy}
-                        onClick={() => void handlePublish(v)}
-                      >
-                        发布
-                      </button>
-                    </>
-                  )}
-                  {v.state !== "retired" && (
-                    <button
-                      type="button"
-                      className="danger"
-                      disabled={busy}
-                      onClick={() => void handleRetire(v)}
-                    >
-                      撤回
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-            {!versions.length && <small>当前筛选条件下暂无版本记录。</small>}
-          </div>
-        </div>
-      ) : (
-        <div style={{ maxHeight: 420, overflow: "auto", display: "grid", gap: 8 }}>
-          {feedbacks.map((f) => (
-            <div
-              key={f.feedback_id}
-              style={{
-                border: "1px solid var(--line, #e2e8f0)",
-                borderRadius: 8,
-                padding: 10,
-                fontSize: 13,
+          <div className="morphTabs" role="tablist" aria-label="治理功能切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "versions"}
+              className={tab === "versions" ? "active" : ""}
+              onClick={() => {
+                setTab("versions");
+                setError("");
               }}
             >
-              <div>
-                <strong>{f.rating === "helpful" ? "有帮助" : "无帮助"}</strong> · 状态：{f.state}{" "}
-                · 子答 #{f.part_no} (r{f.revision})
-              </div>
-              {f.summary && <p style={{ margin: "4px 0" }}>摘要：{f.summary}</p>}
-              {f.comment && <p style={{ margin: "4px 0" }}>评语：{f.comment}</p>}
-              {f.note && <small style={{ display: "block" }}>处理备注：{f.note}</small>}
-              <small style={{ display: "block", opacity: 0.75 }}>
-                关联版本：{f.version_ids.join(", ") || "无可读版本"}
-              </small>
-              {f.state === "open" && (
-                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => void handleResolve(f, "resolved")}
-                  >
-                    标记已处理
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleResolve(f, "dismissed")}
-                  >
-                    无需修改
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
-          {!feedbacks.length && <small>当前知识库暂无待处理反馈。</small>}
+              <FileText size={15} />
+              <span>版本治理</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "feedback"}
+              className={tab === "feedback" ? "active" : ""}
+              onClick={() => {
+                setTab("feedback");
+                setError("");
+              }}
+            >
+              <MessageSquareText size={15} />
+              <span>答复反馈</span>
+            </button>
+          </div>
         </div>
-      )}
+
+        {error && (
+          <div className="error alertError panelAlert" role="alert">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="success panelAlert" role="status">
+            {notice}
+          </div>
+        )}
+
+        <div className="panelContent">
+          {tab === "versions" ? (
+            <div className="panelSection">
+              <div className="kbToolbar">
+                <div className="filterGroup">
+                  <small>状态筛选</small>
+                  <select
+                    className="compactSelect"
+                    value={stateFilter}
+                    onChange={(e) => setStateFilter(e.target.value)}
+                    aria-label="筛选状态"
+                  >
+                    <option value="">全部状态</option>
+                    <option value="draft">草稿</option>
+                    <option value="published">已发布</option>
+                    <option value="processing">解析中</option>
+                    <option value="retired">已撤回</option>
+                    <option value="failed">失败</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  className={`btnSm${uploadOpen ? " activeBtn" : " primaryBtn"}`}
+                  onClick={() => setUploadOpen((prev) => !prev)}
+                >
+                  <Upload size={14} />
+                  <span>导入新版本</span>
+                  {uploadOpen ? (
+                    <ChevronUp size={14} />
+                  ) : (
+                    <ChevronDown size={14} />
+                  )}
+                </button>
+              </div>
+
+              {uploadOpen && (
+                <form className="uploadCard" onSubmit={handleUpload}>
+                  <div className="uploadCardHead">
+                    <strong>导入新版本（DOCX，≤10 MiB）</strong>
+                    <small>上传后解析为草稿，审核切片并发布后生效</small>
+                  </div>
+                  <input
+                    className="compactInput fileInput"
+                    type="file"
+                    name="file"
+                    accept=".docx"
+                    required
+                  />
+                  <div className="fieldGrid">
+                    <input
+                      className="compactInput"
+                      name="document_no"
+                      placeholder="文件编号（如 RLZY-2026-9901）"
+                      required
+                    />
+                    <input
+                      className="compactInput"
+                      name="version"
+                      placeholder="版本（如 V1.0）"
+                      required
+                    />
+                  </div>
+                  <input
+                    className="compactInput"
+                    name="title"
+                    placeholder="文档标题"
+                    required
+                  />
+                  <input
+                    className="compactInput"
+                    name="applicability"
+                    placeholder="适用范围（如 全体员工）"
+                    required
+                  />
+                  <div className="cardActions">
+                    <button
+                      type="button"
+                      className="btnSm"
+                      onClick={() => setUploadOpen(false)}
+                    >
+                      收起
+                    </button>
+                    <button
+                      className="btnSm primaryBtn"
+                      disabled={busy || !kbId}
+                    >
+                      {busy ? "正在上传解析…" : "上传并解析草稿"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="panelList">
+                {loading && !versions.length && (
+                  <p className="panelEmpty">正在加载版本列表…</p>
+                )}
+                {versions.map((v) => {
+                  const meta = STATE_META[v.state];
+                  return (
+                    <div key={v.version_id} className="itemCard">
+                      <div className="itemCardTop">
+                        <div className="itemCardTitle">
+                          <strong>
+                            {v.document_no} · {v.version}
+                          </strong>
+                          <span className={`badge ${meta.tone}`}>
+                            {meta.label}
+                          </span>
+                          <span className="badge neutral">r{v.revision}</span>
+                        </div>
+                      </div>
+                      <div className="itemCardSub">{v.title}</div>
+                      <small className="itemCardMeta">
+                        生效读组：
+                        {v.effective_policy.reader_group_ids.join(", ") || "无"}{" "}
+                        ｜ 拟发布读组：
+                        {v.policy.reader_group_ids.join(", ") || "无"}
+                      </small>
+                      <div className="cardActions">
+                        {(v.state === "draft" || v.state === "published") && (
+                          <>
+                            <button
+                              type="button"
+                              className="btnSm"
+                              onClick={() => void openEvidence(v)}
+                            >
+                              核对切片
+                            </button>
+                            <button
+                              type="button"
+                              className="btnSm"
+                              onClick={() =>
+                                setPolicyEdit({
+                                  version: v,
+                                  readers: v.policy.reader_group_ids.join(", "),
+                                  canEmbed: v.policy.can_embed_externally,
+                                  canGenerate: v.policy.can_generate_externally,
+                                })
+                              }
+                            >
+                              配置策略
+                            </button>
+                            <button
+                              type="button"
+                              className="btnSm primaryBtn"
+                              disabled={busy}
+                              onClick={() => void handlePublish(v)}
+                            >
+                              发布
+                            </button>
+                          </>
+                        )}
+                        {v.state !== "retired" && (
+                          <button
+                            type="button"
+                            className="btnSm dangerBtn"
+                            disabled={busy}
+                            onClick={() => setRetireTarget(v)}
+                          >
+                            撤回
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {!loading && !versions.length && (
+                  <p className="panelEmpty">当前筛选条件下暂无版本记录。</p>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="panelSection">
+              <div className="panelList">
+                {loading && !feedbacks.length && (
+                  <p className="panelEmpty">正在加载答复反馈…</p>
+                )}
+                {feedbacks.map((f) => {
+                  const st = FEEDBACK_STATE_META[f.state] ?? {
+                    label: f.state,
+                    tone: "neutral" as const,
+                  };
+                  return (
+                    <div key={f.feedback_id} className="itemCard">
+                      <div className="itemCardTop">
+                        <div className="itemCardTitle">
+                          <span
+                            className={`badge ${f.rating === "helpful" ? "success" : "danger"}`}
+                          >
+                            {f.rating === "helpful" ? "有帮助" : "无帮助"}
+                          </span>
+                          <span className={`badge ${st.tone}`}>{st.label}</span>
+                          <span className="badge neutral">
+                            子答 #{f.part_no} · r{f.revision}
+                          </span>
+                        </div>
+                      </div>
+                      {f.summary && (
+                        <p className="itemCardBody">
+                          <strong>摘要：</strong>
+                          {f.summary}
+                        </p>
+                      )}
+                      {f.comment && (
+                        <p className="itemCardBody">
+                          <strong>评语：</strong>
+                          {f.comment}
+                        </p>
+                      )}
+                      {f.note && (
+                        <small className="itemCardNote">
+                          处理备注：{f.note}
+                        </small>
+                      )}
+                      <small className="itemCardMeta">
+                        关联版本：{f.version_ids.join(", ") || "无可读版本"}
+                      </small>
+                      {f.state === "open" && (
+                        <div className="cardActions">
+                          <button
+                            type="button"
+                            className="btnSm primaryBtn"
+                            disabled={busy}
+                            onClick={() =>
+                              setResolveTarget({
+                                item: f,
+                                state: "resolved",
+                                note: "已核对并处理",
+                              })
+                            }
+                          >
+                            标记已处理
+                          </button>
+                          <button
+                            type="button"
+                            className="btnSm"
+                            disabled={busy}
+                            onClick={() =>
+                              setResolveTarget({
+                                item: f,
+                                state: "dismissed",
+                                note: "经核对无需调整制度",
+                              })
+                            }
+                          >
+                            无需修改
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {!loading && !feedbacks.length && (
+                  <p className="panelEmpty">当前知识库暂无答复反馈记录。</p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
 
       {evidenceFor && (
         <Dialog
           title={`切片核对 · ${evidenceFor.version.document_no} ${evidenceFor.version.version}`}
           close={() => setEvidenceFor(undefined)}
+          wide
         >
-          <div style={{ maxHeight: 360, overflow: "auto", display: "grid", gap: 8 }}>
+          <div className="evidenceList">
             {evidenceFor.items.map((ev) => (
-              <div
-                key={ev.evidence_id}
-                style={{
-                  borderBottom: "1px solid var(--line, #e2e8f0)",
-                  paddingBottom: 6,
-                  fontSize: 13,
-                }}
-              >
+              <div key={ev.evidence_id} className="evidenceItem">
                 <strong>{ev.location.label}</strong>
-                <div style={{ whiteSpace: "pre-wrap" }}>{ev.original}</div>
+                <div className="text">{ev.original}</div>
               </div>
             ))}
+            {!evidenceFor.items.length && (
+              <p className="panelEmpty">该版本暂无可核对的切片记录。</p>
+            )}
           </div>
         </Dialog>
       )}
@@ -425,34 +604,114 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
           title={`配置策略 · ${policyEdit.version.document_no} ${policyEdit.version.version}`}
           close={() => setPolicyEdit(undefined)}
         >
-          <form onSubmit={savePolicy} style={{ display: "grid", gap: 10 }}>
-            <label>
+          <form className="adminForm" onSubmit={savePolicy}>
+            <label htmlFor="policy-readers">
               阅读组（逗号分隔，如 employees, hr）
+            </label>
+            <div className="entry">
               <input
+                id="policy-readers"
                 value={policyEdit.readers}
-                onChange={(e) => setPolicyEdit({ ...policyEdit, readers: e.target.value })}
+                onChange={(e) =>
+                  setPolicyEdit({ ...policyEdit, readers: e.target.value })
+                }
                 placeholder="留空表示无人可读"
               />
-            </label>
-            <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            </div>
+            <label className="checkRow">
               <input
                 type="checkbox"
                 checked={policyEdit.canEmbed}
-                onChange={(e) => setPolicyEdit({ ...policyEdit, canEmbed: e.target.checked })}
+                onChange={(e) =>
+                  setPolicyEdit({ ...policyEdit, canEmbed: e.target.checked })
+                }
               />
               允许外部向量化
             </label>
-            <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <label className="checkRow">
               <input
                 type="checkbox"
                 checked={policyEdit.canGenerate}
-                onChange={(e) => setPolicyEdit({ ...policyEdit, canGenerate: e.target.checked })}
+                onChange={(e) =>
+                  setPolicyEdit({
+                    ...policyEdit,
+                    canGenerate: e.target.checked,
+                  })
+                }
               />
               允许外部生成回答
             </label>
-            <button className="primary" disabled={busy}>
-              保存策略
+            <div className="actions">
+              <button type="button" onClick={() => setPolicyEdit(undefined)}>
+                取消
+              </button>
+              <button className="primary" disabled={busy}>
+                {busy ? "正在保存…" : "保存策略"}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {retireTarget && (
+        <Dialog title="确认撤回版本" close={() => setRetireTarget(undefined)}>
+          <p>
+            确认撤回{" "}
+            <strong>
+              {retireTarget.document_no} {retireTarget.version}
+            </strong>
+            ？撤回后立即不可检索与回看原文。
+          </p>
+          <div className="actions">
+            <button type="button" onClick={() => setRetireTarget(undefined)}>
+              取消
             </button>
+            <button
+              type="button"
+              className="btnSm dangerBtn"
+              disabled={busy}
+              onClick={() => void confirmRetire()}
+            >
+              {busy ? "正在撤回…" : "确认撤回"}
+            </button>
+          </div>
+        </Dialog>
+      )}
+
+      {resolveTarget && (
+        <Dialog
+          title={
+            resolveTarget.state === "resolved"
+              ? "标记反馈为已处理"
+              : "标记反馈为无需修改"
+          }
+          close={() => setResolveTarget(undefined)}
+        >
+          <form onSubmit={submitResolve}>
+            <label htmlFor="resolve-note">处理说明</label>
+            <textarea
+              id="resolve-note"
+              className="dialogTextarea"
+              rows={3}
+              required
+              maxLength={500}
+              value={resolveTarget.note}
+              onChange={(e) =>
+                setResolveTarget({ ...resolveTarget, note: e.target.value })
+              }
+              placeholder="请填写处理说明或核对结论…"
+            />
+            <div className="actions">
+              <button type="button" onClick={() => setResolveTarget(undefined)}>
+                取消
+              </button>
+              <button
+                className="primary"
+                disabled={busy || !resolveTarget.note.trim()}
+              >
+                {busy ? "正在提交…" : "确认提交"}
+              </button>
+            </div>
           </form>
         </Dialog>
       )}

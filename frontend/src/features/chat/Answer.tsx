@@ -34,11 +34,13 @@ export function Answer({
     <div className="answer">
       <Mark size={30} />
       <div>
-        {part.status === "evidence_only" && <small>相关原文</small>}
+        {part.status === "evidence_only" && (
+          <span className="partTag">相关原文</span>
+        )}
         {part.degraded.length > 0 && (
-          <small className="degraded">
+          <div className="degraded" role="status">
             {part.degraded.map((d) => DEGRADED_LABELS[d] ?? d).join(" · ")}
-          </small>
+          </div>
         )}
         <div className="text">{part.text}</div>
         {active && part.choices && (
@@ -67,27 +69,31 @@ export function Answer({
           </button>
         ))}
         {preview && (
-          <Dialog title="引用原文" close={() => setPreview(undefined)}>
-            <h3>{preview.citation.title}</h3>
-            <small>
-              {preview.citation.document_no} · {preview.citation.version}
-            </small>
-            <p>{preview.citation.location.label}</p>
-            {preview.citation.location.table_no ? (
-              <dl>
-                {preview.original.split("\n").map((line, i) => {
-                  const [key, ...value] = line.split("：");
-                  return (
-                    <div key={i}>
-                      <dt>{key}</dt>
-                      <dd>{value.join("：")}</dd>
-                    </div>
-                  );
-                })}
-              </dl>
-            ) : (
-              <div className="text">{preview.original}</div>
-            )}
+          <Dialog title="引用原文" close={() => setPreview(undefined)} wide>
+            <div className="citationPreview">
+              <h3>{preview.citation.title}</h3>
+              <small className="citationMeta">
+                {preview.citation.document_no} · {preview.citation.version} ·{" "}
+                {preview.citation.location.label}
+              </small>
+              <div className="citationBody">
+                {preview.citation.location.table_no ? (
+                  <dl>
+                    {preview.original.split("\n").map((line, i) => {
+                      const [key, ...value] = line.split("：");
+                      return (
+                        <div key={i}>
+                          <dt>{key}</dt>
+                          <dd>{value.join("：")}</dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                ) : (
+                  <div className="text">{preview.original}</div>
+                )}
+              </div>
+            </div>
           </Dialog>
         )}
         {error && (

@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import {
+  Activity,
+  ArrowDown,
   ArrowUp,
   ArrowUpRight,
   BookOpen,
@@ -93,15 +95,30 @@ export default function Chat({
     .filter(Boolean)
     .join(" · ");
   const area = useRef<HTMLTextAreaElement>(null),
+    scrollRef = useRef<HTMLDivElement>(null),
     end = useRef<HTMLDivElement>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const busy = !!pending || loading;
   const title = history.find((x) => x.conversation_id === cid)?.title;
   function open(id?: string) {
     if (window.innerWidth <= 760) setSidebar(false);
+    setShowScrollBottom(false);
     void chat.open(id);
   }
+  function handleScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distance > 220);
+  }
+  function scrollToBottom(smooth = true) {
+    end.current?.scrollIntoView({
+      block: "end",
+      behavior: smooth ? "smooth" : "auto",
+    });
+  }
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    scrollToBottom(turns.length > 0 && !!pending);
     if (!busy && window.innerWidth > 760) area.current?.focus();
   }, [turns, pending, loading, chat.verified]);
   useEffect(() => {
@@ -305,73 +322,119 @@ export default function Chat({
           </div>
         ) : (
           <>
-            <div className="scroll">
-              <div className="column" aria-live="polite">
-                {loading && <small>正在读取对话…</small>}
-                {turns.map((t, i) => (
-                  <article key={t.turn_id}>
-                    <div className="question">{t.question}</div>
-                    {t.parts.map((p) => (
-                      <Answer
-                        part={p}
-                        key={p.part_no}
-                        ask={ask}
-                        active={i === turns.length - 1 && !busy}
-                      />
-                    ))}
-                    <div className="traceBar" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      <button
-                        type="button"
-                        className="traceBtn"
-                        aria-label="有帮助"
-                        onClick={() => setFeedbackDraft({ turnId: t.turn_id, rating: "helpful" })}
-                      >
-                        <ThumbsUp size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                        {ratedTurns[t.turn_id] === "helpful" ? "已评有帮助" : "有帮助"}
-                      </button>
-                      <button
-                        type="button"
-                        className="traceBtn"
-                        aria-label="无帮助"
-                        onClick={() => setFeedbackDraft({ turnId: t.turn_id, rating: "unhelpful" })}
-                      >
-                        <ThumbsDown size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                        {ratedTurns[t.turn_id] === "unhelpful" ? "已评无帮助" : "无帮助"}
-                      </button>
-                      {canTrace && (
+            <div className="scrollWrap">
+              <div className="scroll" ref={scrollRef} onScroll={handleScroll}>
+                <div className="column" aria-live="polite">
+                  {loading && (
+                    <div className="loadingHint">
+                      <span className="pulseDot" aria-hidden="true" />
+                      正在读取对话…
+                    </div>
+                  )}
+                  {turns.map((t, i) => (
+                    <article key={t.turn_id}>
+                      <div className="question">{t.question}</div>
+                      <div className="answerStack">
+                        {t.parts.map((p) => (
+                          <Answer
+                            part={p}
+                            key={p.part_no}
+                            ask={ask}
+                            active={i === turns.length - 1 && !busy}
+                          />
+                        ))}
+                      </div>
+                      <div className="traceBar">
                         <button
                           type="button"
-                          className="traceBtn"
-                          onClick={() => void openTrace(t.turn_id)}
+                          className={`traceBtn${ratedTurns[t.turn_id] === "helpful" ? " active" : ""}`}
+                          aria-label="有帮助"
+                          aria-pressed={ratedTurns[t.turn_id] === "helpful"}
+                          onClick={() =>
+                            setFeedbackDraft({
+                              turnId: t.turn_id,
+                              rating: "helpful",
+                            })
+                          }
                         >
-                          查看检索诊断
+                          <ThumbsUp size={13} />
+                          <span>
+                            {ratedTurns[t.turn_id] === "helpful"
+                              ? "已评有帮助"
+                              : "有帮助"}
+                          </span>
                         </button>
-                      )}
-                    </div>
-                  </article>
-                ))}
-                {pending && (
-                  <article>
-                    <div className="question">{pending}</div>
-                    {chat.verified.length ? (
-                      chat.verified.map((p) => (
-                        <Answer
-                          part={p}
-                          key={p.part_no}
-                          active={false}
-                          ask={ask}
-                        />
-                      ))
-                    ) : (
-                      <div className="answer waiting">
-                        <Mark size={30} />
-                        正在核对资料…
+                        <button
+                          type="button"
+                          className={`traceBtn${ratedTurns[t.turn_id] === "unhelpful" ? " activeDown" : ""}`}
+                          aria-label="无帮助"
+                          aria-pressed={ratedTurns[t.turn_id] === "unhelpful"}
+                          onClick={() =>
+                            setFeedbackDraft({
+                              turnId: t.turn_id,
+                              rating: "unhelpful",
+                            })
+                          }
+                        >
+                          <ThumbsDown size={13} />
+                          <span>
+                            {ratedTurns[t.turn_id] === "unhelpful"
+                              ? "已评无帮助"
+                              : "无帮助"}
+                          </span>
+                        </button>
+                        {canTrace && (
+                          <button
+                            type="button"
+                            className="traceBtn"
+                            onClick={() => void openTrace(t.turn_id)}
+                          >
+                            <Activity size={13} />
+                            <span>查看检索诊断</span>
+                          </button>
+                        )}
                       </div>
-                    )}
-                  </article>
-                )}
-                <div ref={end} />
+                    </article>
+                  ))}
+                  {pending && (
+                    <article>
+                      <div className="question">{pending}</div>
+                      {chat.verified.length ? (
+                        <div className="answerStack">
+                          {chat.verified.map((p) => (
+                            <Answer
+                              part={p}
+                              key={p.part_no}
+                              active={false}
+                              ask={ask}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="answer waiting">
+                          <Mark size={30} />
+                          <span className="waitingLabel">
+                            正在核对资料
+                            <span className="pulseDot" aria-hidden="true" />
+                          </span>
+                        </div>
+                      )}
+                    </article>
+                  )}
+                  <div ref={end} />
+                </div>
               </div>
+              {showScrollBottom && (
+                <button
+                  type="button"
+                  className="scrollBottomBtn"
+                  aria-label="回到底部"
+                  onClick={() => scrollToBottom(true)}
+                >
+                  <ArrowDown size={15} />
+                  <span>回到底部</span>
+                </button>
+              )}
             </div>
             <div className="column">{composer}</div>
           </>
@@ -470,58 +533,72 @@ export default function Chat({
             <textarea
               id="fb-comment"
               name="comment"
-              rows={3}
+              className="dialogTextarea"
+              rows={4}
               maxLength={500}
               placeholder="例如：引用条款疑似过期、回答不够清晰…"
-              style={{ width: "100%", marginTop: 6 }}
             />
-            <div className="actions" style={{ marginTop: 10 }}>
+            <div className="actions">
               <button type="button" onClick={() => setFeedbackDraft(undefined)}>
                 取消
               </button>
               <button className="primary" disabled={saving}>
-                提交评价
+                {saving ? "正在提交…" : "提交评价"}
               </button>
             </div>
           </form>
         </Dialog>
       )}
       {trace && (
-        <Dialog title="检索诊断" close={() => setTrace(undefined)}>
-          {trace.parts.map((part) => (
-            <div key={part.part_no} style={{ marginBottom: 16 }}>
-              <p>
-                <strong>子问 #{part.part_no}</strong> · 意图：{part.intent} · 库：
-                {part.kb_ids.join(", ") || "无"} · 耗时：{part.elapsed_ms} ms
-              </p>
-              {part.hits.length ? (
-                <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse" }}>
-                  <thead>
-                    <tr>
-                      <th align="left">证据 ID</th>
-                      <th align="right">关键词</th>
-                      <th align="right">向量</th>
-                      <th align="right">融合</th>
-                      <th align="center">引用</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {part.hits.map((h) => (
-                      <tr key={h.evidence_id}>
-                        <td>{h.evidence_id}</td>
-                        <td align="right">{h.keyword_rank ?? "-"}</td>
-                        <td align="right">{h.vector_rank ?? "-"}</td>
-                        <td align="right">{h.fused_rank ?? "-"}</td>
-                        <td align="center">{h.is_cited ? "✓" : ""}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <small>无检索命中记录</small>
-              )}
-            </div>
-          ))}
+        <Dialog title="检索诊断" close={() => setTrace(undefined)} wide>
+          <div className="traceDialogBody">
+            {trace.parts.map((part) => (
+              <section key={part.part_no} className="traceSection">
+                <div className="traceMeta">
+                  <strong>子问 #{part.part_no}</strong>
+                  <span className="badge neutral">意图：{part.intent}</span>
+                  <span className="badge neutral">
+                    知识库：{part.kb_ids.join(", ") || "无"}
+                  </span>
+                  <span className="badge neutral">耗时：{part.elapsed_ms} ms</span>
+                </div>
+                {part.hits.length ? (
+                  <div className="traceTableWrap">
+                    <table className="traceTable">
+                      <thead>
+                        <tr>
+                          <th>证据 ID</th>
+                          <th className="num">关键词</th>
+                          <th className="num">向量</th>
+                          <th className="num">融合</th>
+                          <th className="center">引用</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {part.hits.map((h) => (
+                          <tr key={h.evidence_id}>
+                            <td className="mono">{h.evidence_id}</td>
+                            <td className="num">{h.keyword_rank ?? "-"}</td>
+                            <td className="num">{h.vector_rank ?? "-"}</td>
+                            <td className="num">{h.fused_rank ?? "-"}</td>
+                            <td className="center">
+                              {h.is_cited ? (
+                                <span className="badge success">已引用</span>
+                              ) : (
+                                <span className="muted">-</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="muted">无检索命中记录</p>
+                )}
+              </section>
+            ))}
+          </div>
         </Dialog>
       )}
       {traceError && (
