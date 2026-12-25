@@ -92,6 +92,25 @@ def narrow_documents(docs: list[DocumentVersion], text: str) -> list[DocumentVer
     return docs
 
 
+QUESTION_PARTICLES = {
+    "请问",
+    "如何",
+    "什么",
+    "多少",
+    "哪些",
+    "可以",
+    "需要",
+    "怎么",
+    "是否",
+    "相关",
+    "一下",
+}
+TITLE_WEIGHT = 0.25
+PARTICLE_WEIGHT = 0.05
+CORE_WEIGHT = 1.0
+MIN_WEIGHT_RATIO = 0.30
+
+
 class KeywordRetriever(BaseRetriever):
     rows: list[Evidence]
     titles: dict[str, str]
@@ -101,45 +120,56 @@ class KeywordRetriever(BaseRetriever):
     def _get_relevant_documents(self, query: str) -> list[Document]:
         corpus = [
             tokens(f"{self.sections[r.evidence_id]} {r.original}")
-            if self.sections.get(r.evidence_id)
+            if r.location.table_no is None and self.sections.get(r.evidence_id)
             else tokens(r.original)
             for r in self.rows
         ]
         terms = tokens(re.sub(r"[A-Za-z]+-\d{4}-\d+|第\s*\d+\s*章|[Vv]\d+(?:\.\d+)?", "", query))
         if not terms:
             return []
-        scores = BM25Plus(corpus).get_scores(terms)
-        # A document title alone cannot substantiate a claim.
-        term_set = set(terms) - {
-            "管理",
-            "工作",
-            "手册",
-            "指引",
-            "规定",
-            "请问",
-            "制度",
-            "如何",
-            "什么",
-            "多少",
-            "哪些",
-            "要求",
-            "可以",
-            "需要",
-            "怎么",
-            "是否",
-            "相关",
-            "流程",
-            "作业",
-        }
-        names = {token for title in self.titles.values() for token in tokens(title)}
-        term_set -= names
-        if "范围" in query:
-            term_set.add("适用")
-        ranked = sorted(range(len(scores)), key=lambda i: (-scores[i], self.rows[i].evidence_id))
-        return [
-            Document(page_content=self.rows[i].original, metadata={"index": i})
-            for i in ranked
-            if term_set.intersection(corpus[i])
-            and not re.match(r"^第\d+章\s", self.rows[i].original)
-            and not self.rows[i].original.startswith(("图 ", "表 "))
-        ][: self.top_k]
+
+        title_tokens = {token for title in self.titles.values() for token in tokens(title)}
+        unique_terms = list(dict.fromkeys(terms))
+        weights: dict[str, float] = {}
+        for t in unique_terms:
+            if t in QUESTION_PARTICLES:
+                weights[t] = PARTICLE_WEIGHT
+            elif t in title_tokens:
+                weights[t] = TITLE_WEIGHT
+            else:
+                weights[t] = CORE_WEIGHT
+        if "范围" in query and "适用" not in weights:
+            weights["适用"] = CORE_WEIGHT
+            unique_terms.append("适用")
+
+        total_weight = sum(weights.values())
+        if total_weight <= 0:
+            return []
+
+        bm25 = BM25Plus(corpus)
+        doc_term_sets = [set(doc) for doc in corpus]
+        term_scores = {t: bm25.get_scores([t]) for t in unique_terms}
+        combined = [
+            sum(
+                weights[t] * float(term_scores[t][i]) for t in unique_terms if t in doc_term_sets[i]
+            )
+            for i in range(len(self.rows))
+        ]
+        ranked = sorted(
+            range(len(combined)), key=lambda i: (-combined[i], self.rows[i].evidence_id)
+        )
+        results: list[Document] = []
+        for i in ranked:
+            if re.match(r"^第\d+章\s", self.rows[i].original) or self.rows[i].original.startswith(
+                ("图 ", "表 ")
+            ):
+                continue
+            doc_terms = doc_term_sets[i]
+            core_hit = any(weights[t] >= CORE_WEIGHT and t in doc_terms for t in unique_terms)
+            hit_weight = sum(weights[t] for t in unique_terms if t in doc_terms)
+            if not (core_hit or hit_weight / total_weight >= MIN_WEIGHT_RATIO):
+                continue
+            results.append(Document(page_content=self.rows[i].original, metadata={"index": i}))
+            if len(results) >= self.top_k:
+                break
+        return results

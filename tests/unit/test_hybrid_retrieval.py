@@ -8,7 +8,11 @@ from backend.infrastructure import embedding, vector_store
 from backend.knowledge_base import repository as kb_repo
 from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.ingestion.embed import build_index_text, is_indexable_fragment
-from backend.knowledge_base.retrieval.search import fuse_rankings, narrow_documents
+from backend.knowledge_base.retrieval.search import (
+    KeywordRetriever,
+    fuse_rankings,
+    narrow_documents,
+)
 from backend.knowledge_base.schema import DocumentVersion, Evidence, EvidenceLocation, RetrievalHit
 
 
@@ -122,6 +126,30 @@ def test_narrow_documents_avoids_body_ledger_false_filter() -> None:
     ] == ["RLZY-2026-0024"]
     # Explicit document-type reference still filters out non-ledger docs
     assert narrow_documents([guide], "资金台账表1申请岗位") == []
+
+
+def test_weighted_bm25_broad_recall_and_negative_rejection() -> None:
+    rows = [
+        Evidence(
+            evidence_id="v1-1",
+            version_id="v1",
+            location=EvidenceLocation(label="第 1 章第 1 段", chapter="第 1 章", paragraph=1),
+            original="本工作指引适用于费用报销相关活动，明确费用报销规定与管理流程。",
+        ),
+        Evidence(
+            evidence_id="v1-2",
+            version_id="v1",
+            location=EvidenceLocation(label="第 1 章第 2 段", chapter="第 1 章", paragraph=2),
+            original="涉及费用报销的审批事项，须经财务分析师初审、部门负责人复审。",
+        ),
+    ]
+    retriever = KeywordRetriever(rows=rows, titles={"v1": "费用报销工作指引"})
+    # Broad positive query (all title/generic terms) is rescued instead of returning 0 hits
+    broad = retriever.invoke("费用报销工作指引有什么规定？")
+    assert len(broad) >= 1
+    # Unanswerable query with missed core terms is rejected cleanly
+    neg = retriever.invoke("报销指引的游泳池尺寸是多少？")
+    assert neg == []
 
 
 def test_cleaning_and_context_text() -> None:
