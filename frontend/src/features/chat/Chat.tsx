@@ -5,8 +5,10 @@ import {
   ArrowUp,
   ArrowUpRight,
   BookOpen,
+  ChevronDown,
   Clock3,
   Ellipsis,
+  FlaskConical,
   FolderKanban,
   LogOut,
   MessageSquare,
@@ -29,6 +31,32 @@ import KnowledgePanel from "../knowledge/KnowledgePanel";
 import { Answer } from "./Answer";
 import { useChat } from "./useChat";
 type T = api.Types;
+
+const QUICK_TEST_GROUPS: { group: string; items: string[] }[] = [
+  {
+    group: "人事考勤",
+    items: [
+      "考勤手册表 1 的申请时限是多久？",
+      "年假可以跨年休吗？未休完怎么处理？",
+      "员工请病假需要提供什么证明材料？",
+    ],
+  },
+  {
+    group: "财务报销",
+    items: [
+      "报销指引表 1 的申请由谁负责？",
+      "差旅费报销的住宿标准和审批流程是什么？",
+      "发票遗失了还能申请报销吗？",
+    ],
+  },
+  {
+    group: "追问与对比",
+    items: [
+      "那审批人和申请时限分别是怎样的？",
+      "人事考勤和财务报销的逾期处理有什么区别？",
+    ],
+  },
+];
 
 export default function Chat({
   user,
@@ -54,6 +82,7 @@ export default function Chat({
   }>();
   const [ratedTurns, setRatedTurns] = useState<Record<string, "helpful" | "unhelpful">>({});
   const [saving, setSaving] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   const canManageUsers = user.permissions.includes("manage_users");
   const canMaintain = user.permissions.includes("maintain");
   const canTrace = user.permissions.includes("trace");
@@ -148,44 +177,106 @@ export default function Chat({
       setSaving(false);
     }
   }
+  function pickQuickPrompt(question: string) {
+    setInput(question);
+    setQuickOpen(false);
+    requestAnimationFrame(() => {
+      const el = area.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(question.length, question.length);
+    });
+  }
   const composer = (
-    <div className="composer">
-      <textarea
-        rows={1}
-        ref={area}
-        maxLength={2000}
-        value={input}
-        placeholder={
-          turns.length ? "继续追问…" : "输入问题，或提供文件编号、表号…"
-        }
-        aria-label="输入问题"
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            void ask(input);
+    <div className="composerWrap">
+      {quickOpen && (
+        <div
+          className="quickTests"
+          role="region"
+          aria-label="快捷测试问题"
+        >
+          <div className="quickTestsHead">
+            <span>快捷测试问题（点击填入输入框）</span>
+            <button
+              type="button"
+              className="quickClose"
+              aria-label="收起快捷测试问题"
+              onClick={() => setQuickOpen(false)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="quickTestsBody">
+            {QUICK_TEST_GROUPS.map((g) => (
+              <div key={g.group} className="quickGroup">
+                <small>{g.group}</small>
+                <div className="quickItems">
+                  {g.items.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className="quickItem"
+                      onClick={() => pickQuickPrompt(q)}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="composer">
+        <textarea
+          rows={1}
+          ref={area}
+          maxLength={2000}
+          value={input}
+          placeholder={
+            turns.length ? "继续追问…" : "输入问题，或提供文件编号、表号…"
           }
-        }}
-      />
-      <div>
-        <small>
-          <BookOpen />
-          企业知识库
-        </small>
-        {pending ? (
-          <button className="send" onClick={chat.stop} aria-label="停止回答">
-            <Square size={15} fill="currentColor" />
-          </button>
-        ) : (
-          <button
-            className="send"
-            disabled={loading || !input.trim()}
-            onClick={() => ask(input)}
-            aria-label="发送"
-          >
-            <ArrowUp />
-          </button>
-        )}
+          aria-label="输入问题"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void ask(input);
+            }
+          }}
+        />
+        <div>
+          <div className="composerTools">
+            <small>
+              <BookOpen />
+              企业知识库
+            </small>
+            <button
+              type="button"
+              className={`quickToggle${quickOpen ? " open" : ""}`}
+              aria-expanded={quickOpen}
+              onClick={() => setQuickOpen((prev) => !prev)}
+            >
+              <FlaskConical size={14} />
+              <span>测试问题</span>
+              <ChevronDown size={14} className="quickChevron" />
+            </button>
+          </div>
+          {pending ? (
+            <button className="send" onClick={chat.stop} aria-label="停止回答">
+              <Square size={15} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              className="send"
+              disabled={loading || !input.trim()}
+              onClick={() => ask(input)}
+              aria-label="发送"
+            >
+              <ArrowUp />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
