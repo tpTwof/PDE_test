@@ -8,8 +8,8 @@ import numpy as np
 from backend.core.config import settings
 
 _cache_lock = Lock()
-# Cache key: (db_path, version_id, model_name) -> (evidence_ids, normalized_float32_matrix)
-_version_cache: dict[tuple[str, str, str], tuple[list[str], np.ndarray]] = {}
+# Cache key: (db_path, version_id, model_name) -> (source_eids_list, normalized_float32_matrix)
+_version_cache: dict[tuple[str, str, str], tuple[list[list[str]], np.ndarray]] = {}
 
 
 def _db_path() -> Path:
@@ -36,10 +36,14 @@ def _connect() -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS vector_entries (
             evidence_id TEXT PRIMARY KEY,
             version_id TEXT NOT NULL,
-            vector BLOB NOT NULL
+            vector BLOB NOT NULL,
+            source_eids TEXT
         )
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(vector_entries)").fetchall()}
+    if "source_eids" not in cols:
+        conn.execute("ALTER TABLE vector_entries ADD COLUMN source_eids TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_vector_version ON vector_entries(version_id)")
     return conn
 
@@ -79,17 +83,22 @@ def has_all_versions(version_ids: Sequence[str], model_name: str) -> bool:
 def upsert_version(
     version_id: str,
     model_name: str,
-    items: Sequence[tuple[str, Sequence[float]]],
+    items: Sequence[tuple[str, Sequence[float]] | tuple[str, Sequence[float], Sequence[str]]],
 ) -> int:
     dim = len(items[0][1]) if items else 0
-    rows = [
-        (evidence_id, version_id, _normalize(vec).astype(np.float16).tobytes())
-        for evidence_id, vec in items
-    ]
+    rows = []
+    for item in items:
+        chunk_id = item[0]
+        vec = item[1]
+        sources = list(item[2]) if len(item) == 3 and item[2] else [chunk_id]
+        rows.append(
+            (chunk_id, version_id, _normalize(vec).astype(np.float16).tobytes(), ",".join(sources))
+        )
     with _connect() as conn:
         conn.execute("DELETE FROM vector_entries WHERE version_id = ?", (version_id,))
         conn.executemany(
-            "INSERT INTO vector_entries (evidence_id, version_id, vector) VALUES (?, ?, ?)",
+            "INSERT INTO vector_entries (evidence_id, version_id, vector, source_eids) "
+            "VALUES (?, ?, ?, ?)",
             rows,
         )
         conn.execute(
@@ -114,7 +123,7 @@ def upsert_version(
 
 def _load_version(
     conn: sqlite3.Connection, db_key: str, version_id: str, model_name: str
-) -> tuple[list[str], np.ndarray]:
+) -> tuple[list[list[str]], np.ndarray]:
     cache_key = (db_key, version_id, model_name)
     with _cache_lock:
         cached = _version_cache.get(cache_key)
@@ -125,13 +134,13 @@ def _load_version(
         (version_id, model_name),
     ).fetchone()
     if not meta or meta[0] <= 0:
-        empty = ([], np.empty((0, 0), dtype=np.float32))
+        empty: tuple[list[list[str]], np.ndarray] = ([], np.empty((0, 0), dtype=np.float32))
         with _cache_lock:
             _version_cache[cache_key] = empty
         return empty
     dim = int(meta[0])
     rows = conn.execute(
-        "SELECT evidence_id, vector FROM vector_entries WHERE version_id = ?",
+        "SELECT evidence_id, vector, source_eids FROM vector_entries WHERE version_id = ?",
         (version_id,),
     ).fetchall()
     if not rows:
@@ -139,9 +148,9 @@ def _load_version(
         with _cache_lock:
             _version_cache[cache_key] = empty
         return empty
-    ids = [r[0] for r in rows]
+    sources_list = [r[2].split(",") if r[2] else [r[0]] for r in rows]
     mat = np.vstack([np.frombuffer(r[1], dtype=np.float16).astype(np.float32) for r in rows])
-    result = (ids, mat)
+    result = (sources_list, mat)
     with _cache_lock:
         _version_cache[cache_key] = result
     return result
@@ -152,23 +161,28 @@ def search(
     version_ids: Sequence[str],
     model_name: str,
     *,
-    top_k: int = 10,
+    top_k: int = 20,
     allowed_evidence_ids: set[str] | None = None,
 ) -> list[tuple[str, str, float]]:
     if not version_ids or top_k <= 0 or not _db_path().exists():
         return []
     q = _normalize(query_vector)
     db_key = str(_db_path().resolve())
-    scored: list[tuple[str, str, float]] = []
+    best_by_eid: dict[str, tuple[str, float]] = {}
     with _connect() as conn:
         for vid in version_ids:
-            ids, mat = _load_version(conn, db_key, vid, model_name)
-            if not ids or mat.shape[1] != q.shape[0]:
+            sources_list, mat = _load_version(conn, db_key, vid, model_name)
+            if not sources_list or mat.shape[1] != q.shape[0]:
                 continue
             sims = mat @ q
-            for eid, score in zip(ids, sims.tolist(), strict=True):
-                if allowed_evidence_ids is not None and eid not in allowed_evidence_ids:
-                    continue
-                scored.append((eid, vid, float(score)))
+            for src_eids, score in zip(sources_list, sims.tolist(), strict=True):
+                sc = float(score)
+                for eid in src_eids:
+                    if allowed_evidence_ids is not None and eid not in allowed_evidence_ids:
+                        continue
+                    prev = best_by_eid.get(eid)
+                    if prev is None or sc > prev[1]:
+                        best_by_eid[eid] = (vid, sc)
+    scored = [(eid, vid, sc) for eid, (vid, sc) in best_by_eid.items()]
     scored.sort(key=lambda item: (-item[2], item[0]))
     return scored[:top_k]

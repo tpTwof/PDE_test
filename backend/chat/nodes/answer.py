@@ -19,6 +19,30 @@ from ..state import ChatState
 from .table import explicit_column, infer_local_column, select_column
 
 MAX_CONFIRMED_CONTEXTS = 8
+MAX_CONTEXT_REFS = 5
+MAX_CONTEXT_CHARS = 800
+
+
+def _select_context_refs(result: RetrievalResult) -> list:
+    """Pick up to 5 refs within an 800-char budget; stop at 1 when Top 1 is high-confidence."""
+    refs = result.refs
+    if len(refs) <= 1:
+        return refs[:1]
+    ev_by_id = {e.evidence_id: e for e in result.evidence}
+    if result.hits:
+        top = result.hits[0]
+        if top.keyword_rank == 1 and top.vector_rank == 1:
+            return refs[:1]
+    picked = []
+    budget = 0
+    for ref in refs[:MAX_CONTEXT_REFS]:
+        ev = ev_by_id.get(ref.evidence_id)
+        length = len(ev.original) if ev else 0
+        if picked and budget + length > MAX_CONTEXT_CHARS:
+            break
+        picked.append(ref)
+        budget += length
+    return picked or refs[:1]
 
 
 def retrieve_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
@@ -89,8 +113,13 @@ def evaluate_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dic
                     [f"第 {r} 行" for r in sorted({e.location.row_no for e in result.evidence})],
                 )
             elif len(refs) == 1 or not (c.table_no or c.stage or c.row_no):
+                chosen = (
+                    refs[:1]
+                    if (c.table_no or c.stage or c.row_no)
+                    else _select_context_refs(result)
+                )
                 decisions.append(
-                    EvidenceDecision(part_no=q.part_no, outcome="sufficient", refs=refs[:1])
+                    EvidenceDecision(part_no=q.part_no, outcome="sufficient", refs=chosen)
                 )
                 continue
         parts.append(
@@ -126,8 +155,9 @@ async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) ->
         if decision.outcome != "sufficient":
             continue
         result = state["retrievals"][q.part_no]
-        ref = decision.refs[0]
-        _, evidence = knowledge.read_evidence(ctx, ref)
+        cand_refs = decision.refs
+        cand_items = [(r, knowledge.read_evidence(ctx, r)[1]) for r in cand_refs]
+        ref, evidence = cand_items[0]
         original = evidence.original
         part = DraftAnswerPart(
             part_no=q.part_no,
@@ -146,7 +176,7 @@ async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) ->
         if not field:
             try:
                 recheck(ctx)
-                knowledge.verify_access(ctx, [ref], "generate")
+                knowledge.verify_access(ctx, cand_refs, "generate")
             except Failure as exc:
                 if exc.status != 404:
                     raise
@@ -162,12 +192,33 @@ async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) ->
                         field = await select_column(q.text, cells)
                         if not field:
                             part.degraded.append("generation_failed")
-                    else:
+                    elif len(cand_items) == 1:
                         reply = await structured(
                             QuoteResult, QUOTE, f"问题：{q.text}\n证据：{original}"
                         )
                         if reply.quote == original:
                             part.status = "answered"
+                        else:
+                            part.degraded.append("generation_failed")
+                    else:
+                        snippets = "\n".join(
+                            f"[{idx}] {ev.original}" for idx, (_, ev) in enumerate(cand_items, 1)
+                        )
+                        reply = await structured(
+                            QuoteResult, QUOTE, f"问题：{q.text}\n候选证据：\n{snippets}"
+                        )
+                        matched = next(
+                            (
+                                (r, ev)
+                                for r, ev in cand_items
+                                if reply.quote and reply.quote in ev.original
+                            ),
+                            None,
+                        )
+                        if matched:
+                            part.status = "answered"
+                            part.text = reply.quote
+                            part.refs = [matched[0]]
                         else:
                             part.degraded.append("generation_failed")
                 except (ValueError, OutputParserException, OpenAIError, TimeoutError):

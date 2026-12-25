@@ -2,6 +2,7 @@ import re
 
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
+from pydantic import Field
 from rank_bm25 import BM25Plus
 
 from ..schema import DocumentVersion, Evidence, RetrievalHit
@@ -80,24 +81,30 @@ def matches_title(text: str, field: str) -> bool:
 
 def narrow_documents(docs: list[DocumentVersion], text: str) -> list[DocumentVersion]:
     kind = re.search(
-        r"作业手册|工作指引|台账记录|实施方案|操作流程|手册|指引|台账(?!维护|登记|更新|建立)", text
+        r"作业手册|工作指引|台账记录|实施方案|操作流程|手册|指引|台账(?!维护|登记|更新|建立)",
+        text,
     )
     if kind:
         docs = [doc for doc in docs if kind[0] in doc.kind]
-    for field in ("topic", "kind"):
-        matches = [d for d in docs if matches_title(text, getattr(d, field))]
-        if matches:
-            docs = matches
+    matches = [d for d in docs if matches_title(text, d.topic)]
+    if matches:
+        docs = matches
     return docs
 
 
 class KeywordRetriever(BaseRetriever):
     rows: list[Evidence]
     titles: dict[str, str]
+    sections: dict[str, str] = Field(default_factory=dict)
     top_k: int = 20
 
     def _get_relevant_documents(self, query: str) -> list[Document]:
-        corpus = [tokens(r.original) for r in self.rows]
+        corpus = [
+            tokens(f"{self.sections[r.evidence_id]} {r.original}")
+            if self.sections.get(r.evidence_id)
+            else tokens(r.original)
+            for r in self.rows
+        ]
         terms = tokens(re.sub(r"[A-Za-z]+-\d{4}-\d+|第\s*\d+\s*章|[Vv]\d+(?:\.\d+)?", "", query))
         if not terms:
             return []

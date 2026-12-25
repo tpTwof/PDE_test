@@ -101,12 +101,24 @@ def test_narrow_documents_avoids_body_ledger_false_filter() -> None:
         topic="离职管理",
         kind="作业手册",
     )
+    ledger = DocumentVersion(
+        kb_id="hr",
+        document_id="d3",
+        version_id="v3",
+        document_no="RLZY-2026-0022",
+        title="考勤管理台账记录",
+        version="V1.0",
+        factory="未标工厂",
+        topic="考勤管理",
+        kind="台账记录",
+    )
     assert [
-        d.document_no for d in narrow_documents([guide, manual], "资金管理的台账维护谁来做？")
+        d.document_no
+        for d in narrow_documents([guide, manual, ledger], "资金管理的台账维护谁来做？")
     ] == ["CWB-2026-0018"]
     assert [
         d.document_no
-        for d in narrow_documents([guide, manual], "离职管理由谁负责具体实施和台账维护？")
+        for d in narrow_documents([guide, manual, ledger], "离职管理由谁负责具体实施和台账维护？")
     ] == ["RLZY-2026-0024"]
     # Explicit document-type reference still filters out non-ledger docs
     assert narrow_documents([guide], "资金台账表1申请岗位") == []
@@ -181,7 +193,7 @@ def test_hybrid_retrieval_degradation_and_fusion(server, monkeypatch: pytest.Mon
         assert res_hybrid.degraded == []
         assert res_hybrid.hits and res_hybrid.hits[0].fused_rank == 1
         assert any(h.vector_rank is not None for h in res_hybrid.hits)
-        assert len(res_hybrid.evidence) <= 3
+        assert len(res_hybrid.evidence) <= 5
 
         # 4. Simulated embedding runtime error -> fallback with embedding_failed
         embedding.set_embedding_provider(FakeEmbeddingProvider(fail_query=True))

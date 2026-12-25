@@ -7,6 +7,7 @@ from backend.infrastructure import vector_store
 from backend.infrastructure.embedding import get_embedding_provider
 
 from . import repository
+from .ingestion.embed import extract_section_map
 from .policy import BASES
 from .retrieval.search import KeywordRetriever, fuse_rankings, matches_title, narrow_documents
 from .schema import (
@@ -115,7 +116,10 @@ def retrieve_evidence(
         return RetrievalResult(mode="exact" if is_exact else "keyword")
 
     row_map = {r.evidence_id: r for r in rows}
-    retriever = KeywordRetriever(rows=rows, titles={k: d.title for k, d in by_id.items()})
+    sections = extract_section_map(rows)
+    retriever = KeywordRetriever(
+        rows=rows, titles={k: d.title for k, d in by_id.items()}, sections=sections
+    )
     kw_ranked = [rows[x.metadata["index"]] for x in retriever.invoke(query.text)]
     if not kw_ranked and is_exact and (c.table_no or c.row_no):
         kw_ranked = rows
@@ -194,7 +198,7 @@ def retrieve_evidence(
 
     if vector_ok:
         fused = fuse_rankings(keyword_hits, vector_hits)
-        selected = rows if c.stage else [row_map[h.evidence_id] for h in fused[:3]]
+        selected = rows if c.stage else [row_map[h.evidence_id] for h in fused[:5]]
         refs = [
             EvidenceRef(
                 evidence_id=r.evidence_id,
