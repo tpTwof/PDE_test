@@ -1,3 +1,4 @@
+import logging
 from time import perf_counter
 
 from langchain_core.exceptions import OutputParserException
@@ -13,26 +14,23 @@ from backend.infrastructure.llm import structured
 from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.schema import RetrievalResult
 
-from ..prompts.templates import QUOTE
-from ..schema import AnswerPartTrace, ConfirmedContext, EvidenceDecision, QuoteResult
+from ..prompts.templates import MEMORY_SUMMARY, RAG_ANSWER
+from ..schema import AnswerPartTrace, EvidenceDecision, MemorySummaryResult, RagAnswerResult
 from ..state import ChatState
-from .table import explicit_column, infer_local_column, select_column
+from .intent import MAX_HISTORY_MESSAGES, _format_history_lines
 
-MAX_CONFIRMED_CONTEXTS = 8
-MAX_CONTEXT_REFS = 5
-MAX_CONTEXT_CHARS = 800
+logger = logging.getLogger(__name__)
+
+MAX_CONTEXT_REFS = 6
+MAX_CONTEXT_CHARS = 3000
 
 
 def _select_context_refs(result: RetrievalResult) -> list:
-    """Pick up to 5 refs within an 800-char budget; stop at 1 when Top 1 is high-confidence."""
+    """Pick up to MAX_CONTEXT_REFS evidence refs within the character budget for LLM synthesis."""
     refs = result.refs
     if len(refs) <= 1:
         return refs[:1]
     ev_by_id = {e.evidence_id: e for e in result.evidence}
-    if result.hits:
-        top = result.hits[0]
-        if top.keyword_rank == 1 and top.vector_rank == 1:
-            return refs[:1]
     picked = []
     budget = 0
     for ref in refs[:MAX_CONTEXT_REFS]:
@@ -84,40 +82,33 @@ def evaluate_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dic
         refs = result.refs
         choices = None
         status = "no_evidence"
-        text = "在你可查阅的资料中没有找到足够依据。请核对文件编号或补充查询条件。"
+        text = "在你当前可查阅的资料中没有找到与该问题直接相关的依据。请核对文件编号或补充更具体的查询条件。"
         if q.intent == "unclear":
-            status, text = "clarify", "你想查哪份制度或哪个业务环节？可以补充主题或文件编号。"
+            status = "clarify"
+            text = q.clarify_prompt or "你想查哪份制度或哪个业务环节？可以补充主题或文件编号。"
         elif q.intent in ("personal_status", "action_request", "unsupported"):
-            status, text = "unsupported", "我只能查询制度和流程，无法查看个人进度或代办业务。"
+            status = "unsupported"
+            text = "我只能查询企业制度和流程，无法查看个人进度或代办业务。"
         elif refs:
             versions = {r.version_id: r for r in refs}
             docs = [knowledge.read_evidence(runtime.context, r)[0] for r in versions.values()]
             factories = sorted({d.factory for d in docs})
-            tables = sorted({e.location.table_no for e in result.evidence if e.location.table_no})
             if len(docs) > 1 and len({d.document_id for d in docs}) < len(docs):
                 status = "no_evidence"
-            elif len(docs) > 1 and (c.table_no or c.stage or c.row_no or result.mode == "exact"):
+            elif (
+                len(docs) > 1
+                and q.intent != "compare"
+                and (c.table_no or c.row_no or result.mode == "exact")
+            ):
                 status = "clarify"
                 if len(factories) > 1 and len({(d.topic, d.kind) for d in docs}) == 1:
                     choices = factories
-                    text = "你要查哪个工厂的版本？"
+                    text = "有多份不同工厂的版本符合条件，你要查哪个工厂的版本？"
                 else:
                     choices = [d.document_no for d in docs]
-                    text = "有多份文件符合条件，请指定文件编号。"
-            elif len(tables) > 1 and (c.stage or c.row_no) and not c.table_no:
-                status, text, choices = "clarify", "你想查询哪张表？", [f"表 {n}" for n in tables]
-            elif c.table_no and not c.stage and not c.row_no and len(refs) > 1:
-                status, text, choices = (
-                    "clarify",
-                    "请指定表中的环节或数据行。",
-                    [f"第 {r} 行" for r in sorted({e.location.row_no for e in result.evidence})],
-                )
-            elif len(refs) == 1 or not (c.table_no or c.stage or c.row_no):
-                chosen = (
-                    refs[:1]
-                    if (c.table_no or c.stage or c.row_no)
-                    else _select_context_refs(result)
-                )
+                    text = "有多份文件符合条件，请指定需要查询的文件编号。"
+            else:
+                chosen = _select_context_refs(result)
                 decisions.append(
                     EvidenceDecision(part_no=q.part_no, outcome="sufficient", refs=chosen)
                 )
@@ -143,9 +134,17 @@ def evaluate_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dic
     return {"parts": parts, "decisions": decisions}
 
 
+def _format_evidence_block(cand_items: list) -> str:
+    blocks: list[str] = []
+    for idx, (_ref, doc, ev) in enumerate(cand_items, 1):
+        header = f"[{idx}] 《{doc.title}》（{doc.document_no} {doc.version}，{ev.location.label}）"
+        blocks.append(f"{header}\n{ev.original}")
+    return "\n\n".join(blocks)
+
+
 async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
     ctx = runtime.context
-    latest_message = state["messages"][-1].text
+    latest_message = state["messages"][-1].text.strip()
     is_multi = len(state["queries"]) > 1
     parts_by_no = {p.part_no: p for p in state.get("parts", [])}
     decisions_by_no = {d.part_no: d for d in state["decisions"]}
@@ -156,121 +155,126 @@ async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) ->
             continue
         result = state["retrievals"][q.part_no]
         cand_refs = decision.refs
-        cand_items = [(r, knowledge.read_evidence(ctx, r)[1]) for r in cand_refs]
-        ref, evidence = cand_items[0]
-        original = evidence.original
-        part = DraftAnswerPart(
+        cand_items = [(r, *knowledge.read_evidence(ctx, r)) for r in cand_refs]
+        top_ref, _top_doc, top_evidence = cand_items[0]
+
+        try:
+            recheck(ctx)
+            knowledge.verify_access(ctx, cand_refs, "generate")
+        except Failure as exc:
+            if exc.status != 404:
+                raise
+            parts_by_no[q.part_no] = DraftAnswerPart(
+                part_no=q.part_no,
+                status="evidence_only",
+                text=top_evidence.original,
+                mode=result.mode,
+                refs=[top_ref],
+                degraded=[*result.degraded, "generation_disabled"],
+            )
+            continue
+
+        question_text = q.text if is_multi or q.text != latest_message else latest_message
+        payload = (
+            f"用户原问题：{latest_message}\n"
+            f"检索子问：{question_text}\n\n"
+            f"候选证据：\n{_format_evidence_block(cand_items)}"
+        )
+        try:
+            reply = await structured(RagAnswerResult, RAG_ANSWER, payload)
+        except (ValueError, OutputParserException, OpenAIError, TimeoutError) as exc:
+            logger.warning("rag answer generation failed: %s", type(exc).__name__)
+            parts_by_no[q.part_no] = DraftAnswerPart(
+                part_no=q.part_no,
+                status="evidence_only",
+                text=top_evidence.original,
+                mode=result.mode,
+                refs=[top_ref],
+                degraded=[*result.degraded, "generation_failed"],
+            )
+            continue
+
+        if not reply.answerable:
+            parts_by_no[q.part_no] = DraftAnswerPart(
+                part_no=q.part_no,
+                status="no_evidence",
+                text=reply.answer.strip(),
+                mode=result.mode,
+                refs=[],
+                degraded=list(result.degraded),
+            )
+            continue
+
+        seen_indices: set[int] = set()
+        seen_originals: set[tuple[str, str]] = set()
+        cited_refs = []
+        for idx in reply.cited_indices:
+            if 1 <= idx <= len(cand_items) and idx not in seen_indices:
+                seen_indices.add(idx)
+                ref, _doc, ev = cand_items[idx - 1]
+                dedup_key = (ref.version_id, ev.original.strip())
+                if dedup_key in seen_originals:
+                    continue
+                seen_originals.add(dedup_key)
+                cited_refs.append(ref)
+
+        if not cited_refs:
+            parts_by_no[q.part_no] = DraftAnswerPart(
+                part_no=q.part_no,
+                status="no_evidence",
+                text="在当前检索到的资料中未找到可直接支撑回答的有效依据，请补充更具体的问题或文件编号。",
+                mode=result.mode,
+                refs=[],
+                degraded=list(result.degraded),
+            )
+            continue
+
+        parts_by_no[q.part_no] = DraftAnswerPart(
             part_no=q.part_no,
-            status="evidence_only",
-            text=original,
+            status="answered",
+            text=reply.answer.strip(),
             mode=result.mode,
-            refs=[ref],
+            refs=cited_refs,
             degraded=list(result.degraded),
         )
-        cells = evidence.cells
-        if evidence.location.table_no and not cells:
-            parts_by_no[q.part_no] = part
-            continue
-        latest = q.text if is_multi else latest_message
-        field = explicit_column(latest, cells)
-        if not field:
-            try:
-                recheck(ctx)
-                knowledge.verify_access(ctx, cand_refs, "generate")
-            except Failure as exc:
-                if exc.status != 404:
-                    raise
-                if cells:
-                    field = infer_local_column(latest, cells)
-                    if not field and latest != q.text and not latest.endswith(("?", "？")):
-                        field = explicit_column(q.text, cells) or infer_local_column(q.text, cells)
-                if not field:
-                    part.degraded.append("generation_disabled")
-            else:
-                try:
-                    if cells:
-                        field = await select_column(q.text, cells)
-                        if not field:
-                            part.degraded.append("generation_failed")
-                    elif len(cand_items) == 1:
-                        reply = await structured(
-                            QuoteResult, QUOTE, f"问题：{q.text}\n证据：{original}"
-                        )
-                        if reply.quote == original:
-                            part.status = "answered"
-                        else:
-                            part.degraded.append("generation_failed")
-                    else:
-                        snippets = "\n".join(
-                            f"[{idx}] {ev.original}" for idx, (_, ev) in enumerate(cand_items, 1)
-                        )
-                        reply = await structured(
-                            QuoteResult, QUOTE, f"问题：{q.text}\n候选证据：\n{snippets}"
-                        )
-                        matched = next(
-                            (
-                                (r, ev)
-                                for r, ev in cand_items
-                                if reply.quote and reply.quote in ev.original
-                            ),
-                            None,
-                        )
-                        if matched:
-                            part.status = "answered"
-                            part.text = reply.quote
-                            part.refs = [matched[0]]
-                        else:
-                            part.degraded.append("generation_failed")
-                except (ValueError, OutputParserException, OpenAIError, TimeoutError):
-                    part.degraded.append("generation_failed")
-        if field and cells.get(field):
-            part.status = "answered"
-            part.text = f"{field}为{cells[field]}。"
-        parts_by_no[q.part_no] = part
 
     ordered = [parts_by_no[q.part_no] for q in state["queries"]]
     return {"parts": ordered}
 
 
-def finish(state: ChatState) -> dict:
+async def finish(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
     queries = state["queries"]
     parts_by_no = {p.part_no: p for p in state["parts"]}
-    decisions_by_no = {d.part_no: d for d in state["decisions"]}
     ordered_parts = [parts_by_no[q.part_no] for q in queries]
+    assistant_message = AIMessage(content="\n\n".join(p.text for p in ordered_parts))
 
     updates: dict = {
-        "messages": [AIMessage(content="\n\n".join(p.text for p in ordered_parts))],
+        "messages": [assistant_message],
         "pending_clarifications": [
             q for q in queries if parts_by_no[q.part_no].status == "clarify"
         ],
     }
 
-    # Maintain bounded, recency-ordered confirmed_contexts across multi-part & long turns.
-    new_contexts: list[ConfirmedContext] = []
-    for q in queries:
-        refs = decisions_by_no[q.part_no].refs
-        if refs:
-            new_contexts.append(
-                ConfirmedContext(topic=q.text, constraints=q.constraints, refs=refs)
-            )
-    if new_contexts:
-        prior = list(state.get("confirmed_contexts", []))
-        merged: list[ConfirmedContext] = []
-        seen_keys: set[tuple] = set()
-        for item in new_contexts + prior:
-            ref_key = tuple(sorted(r.version_id for r in item.refs))
-            key = (
-                ref_key,
-                item.constraints.table_no,
-                item.constraints.row_no,
-                item.constraints.stage,
-            )
-            if key not in seen_keys:
-                seen_keys.add(key)
-                merged.append(item)
-            if len(merged) >= MAX_CONFIRMED_CONTEXTS:
-                break
-        updates["confirmed_contexts"] = merged
+    # Maintain rolling conversation memory summary when history exceeds the active window.
+    all_messages = [*state.get("messages", []), assistant_message]
+    summarized_count = state.get("summarized_count", 0)
+    archive_end = len(all_messages) - MAX_HISTORY_MESSAGES
+    if (
+        runtime.context.can_send_query_externally
+        and archive_end - summarized_count >= 2
+    ):
+        to_archive = all_messages[summarized_count:archive_end]
+        existing_summary = state.get("memory_summary", "").strip()
+        summary_parts = []
+        if existing_summary:
+            summary_parts.append(f"已有记忆摘要：{existing_summary}")
+        summary_parts.append("需要归档的较早对话：\n" + "\n".join(_format_history_lines(to_archive)))
+        try:
+            res = await structured(MemorySummaryResult, MEMORY_SUMMARY, "\n\n".join(summary_parts))
+            updates["memory_summary"] = res.summary.strip()
+            updates["summarized_count"] = archive_end
+        except (ValueError, OutputParserException, OpenAIError, TimeoutError) as exc:
+            logger.warning("memory summarization skipped: %s", type(exc).__name__)
 
     existing_traces = {t.part_no: t for t in state.get("traces", [])}
     final_traces: list[AnswerPartTrace] = []

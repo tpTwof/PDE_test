@@ -229,7 +229,7 @@ def build_cases() -> list[EvaluationCase]:
                 ExpectedAnswer(
                     intent="lookup",
                     kb_ids=["finance"],
-                    status="evidence_only",
+                    status="answered",
                     facts=["3年"],
                 )
             ],
@@ -244,7 +244,7 @@ def build_cases() -> list[EvaluationCase]:
                     intent="explain",
                     kb_ids=["finance"],
                     evidence_ids=["f8a1b73aaf99586c87bb3ea30569e1ba-3"],
-                    status="evidence_only",
+                    status="answered",
                     facts=["费用报销"],
                 )
             ],
@@ -262,7 +262,7 @@ def build_cases() -> list[EvaluationCase]:
                         "75064331da465d6b9ba77e69aabbdedb-3",
                         "d59108b279575ebdba4ef111888d3924-3",
                     ],
-                    status="evidence_only",
+                    status="answered",
                     facts=["考勤管理"],
                 )
             ],
@@ -277,7 +277,7 @@ def build_cases() -> list[EvaluationCase]:
                     intent="explain",
                     kb_ids=["hr"],
                     evidence_ids=["3457e349488556d388056d6ff8e2a8fd-3"],
-                    status="evidence_only",
+                    status="answered",
                     facts=["离职管理"],
                 )
             ],
@@ -291,7 +291,7 @@ def build_cases() -> list[EvaluationCase]:
                 ExpectedAnswer(
                     intent="explain",
                     kb_ids=["hr"],
-                    status="evidence_only",
+                    status="answered",
                     facts=["社保公积金"],
                 )
             ],
@@ -305,7 +305,7 @@ def build_cases() -> list[EvaluationCase]:
                 ExpectedAnswer(
                     intent="explain",
                     kb_ids=["finance"],
-                    status="evidence_only",
+                    status="answered",
                     facts=["预算管理"],
                 )
             ],
@@ -319,7 +319,7 @@ def build_cases() -> list[EvaluationCase]:
                 ExpectedAnswer(
                     intent="explain",
                     kb_ids=["finance"],
-                    status="evidence_only",
+                    status="answered",
                     facts=["资金管理"],
                 )
             ],

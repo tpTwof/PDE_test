@@ -1,7 +1,10 @@
 import json
 from pathlib import Path
 
+import pytest
 from conftest import sign_in
+
+pytestmark = pytest.mark.usefixtures("enable_mock_llm")
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 

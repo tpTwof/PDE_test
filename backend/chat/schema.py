@@ -34,18 +34,13 @@ class QueryConstraints(Schema):
     row_no: PositiveInt | None = None
 
 
-class ConfirmedContext(Schema):
-    topic: str
-    constraints: QueryConstraints
-    refs: list[EvidenceRef]
-
-
 class Subquery(Schema):
     part_no: PositiveInt = 1
     text: str
     intent: Intent
     kb_ids: list[ID]
-    constraints: QueryConstraints
+    constraints: QueryConstraints = Field(default_factory=QueryConstraints)
+    clarify_prompt: str | None = None
 
 
 class EvidenceDecision(Schema):
@@ -63,14 +58,23 @@ class AnswerPartTrace(Schema):
     elapsed_ms: int = Field(ge=0)
 
 
-class IntentResult(Schema):
+class PlannedSubquery(Schema):
+    text: str = Field(min_length=1, max_length=500)
     intent: Intent
-    kb_ids: list[ID]
+    kb_ids: list[ID] = Field(default_factory=list)
+    constraints: QueryConstraints = Field(default_factory=QueryConstraints)
+    clarify_prompt: str | None = Field(default=None, max_length=300)
 
 
-class ColumnResult(Schema):
-    column: str = Field(max_length=300)
+class QueryPlanResult(Schema):
+    subqueries: list[PlannedSubquery] = Field(min_length=1, max_length=4)
 
 
-class QuoteResult(Schema):
-    quote: str = Field(min_length=1, max_length=2000)
+class RagAnswerResult(Schema):
+    answerable: bool
+    answer: str = Field(min_length=1, max_length=4000)
+    cited_indices: list[PositiveInt] = Field(default_factory=list)
+
+
+class MemorySummaryResult(Schema):
+    summary: str = Field(max_length=1000)

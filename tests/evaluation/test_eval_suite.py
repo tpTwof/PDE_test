@@ -5,7 +5,7 @@ from tests.evaluation.dataset import build_cases
 from tests.evaluation.runner import benchmark_concurrency, run_cases
 
 
-def test_p2_evaluation_suite_50_plus_cases(server: TestClient) -> None:
+def test_p2_evaluation_suite_50_plus_cases(server: TestClient, enable_mock_llm: None) -> None:
     cases = build_cases()
     assert len(cases) >= 50
 

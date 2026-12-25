@@ -8,7 +8,7 @@ from backend.core.config import settings
 
 def redact(text: str) -> str:
     return re.sub(
-        r"[\w.+-]+@[\w.-]+|(?<!\d)\d{7,}[Xx]?|(?:姓名|经办人|编制人|审批人|电话|身份证|工号)[:：][^\n]*",
+        r"[\w.+-]+@[\w.-]+|(?<!\d)\d{7,}[Xx]?|(?:姓名|电话|手机|身份证|工号)[:：][^\n]*",
         "[已隐去]",
         text,
     )

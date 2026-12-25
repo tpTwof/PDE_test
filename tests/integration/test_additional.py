@@ -3,19 +3,37 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.chat.nodes import answer, intent, table
-from backend.chat.schema import ColumnResult, IntentResult, QuoteResult
+from backend.chat.nodes import answer, intent
+from backend.chat.schema import (
+    MemorySummaryResult,
+    PlannedSubquery,
+    QueryPlanResult,
+    RagAnswerResult,
+)
 from backend.core.database import database
 from backend.core.schema import new_id
 from backend.knowledge_base.model import Version
 
 
-def submit(client: TestClient, question: str) -> dict:
-    r = client.post(
-        "/api/v1/turns", headers={"Idempotency-Key": new_id()}, json={"question": question}
-    )
+def submit(client: TestClient, question: str, cid: str | None = None) -> dict:
+    body: dict[str, str] = {"question": question}
+    if cid:
+        body["conversation_id"] = cid
+    r = client.post("/api/v1/turns", headers={"Idempotency-Key": new_id()}, json=body)
     assert "event: done" in r.text, r.text
     return json.loads(r.text.splitlines()[4][6:])
+
+
+def submit_with_cid(client: TestClient, question: str, cid: str | None = None) -> tuple[str, dict]:
+    body: dict[str, str] = {"question": question}
+    if cid:
+        body["conversation_id"] = cid
+    r = client.post("/api/v1/turns", headers={"Idempotency-Key": new_id()}, json=body)
+    assert "event: done" in r.text, r.text
+    lines = r.text.splitlines()
+    start = json.loads(lines[1][6:])
+    part = json.loads(lines[4][6:])
+    return start["conversation_id"], part
 
 
 def test_no_wrong_document(client: TestClient) -> None:
@@ -36,93 +54,142 @@ def test_delete_blocks_retry(client: TestClient) -> None:
     assert client.post("/api/v1/turns", headers=headers, json=body).status_code == 404
 
 
-def test_model_boundaries(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    from backend.core.config import settings
-
-    q = "费用报销相关原始记录与凭证须至少保存几年？"
-    calls = []
-
-    async def simulate(schema: type, instruction: str, payload: str) -> IntentResult | QuoteResult:
-        calls.append(schema)
-        if schema is IntentResult:
-            return IntentResult(intent="lookup", kb_ids=["finance"])
-        return QuoteResult(quote="未经核实的答案")
-
-    monkeypatch.setattr(intent, "structured", simulate)
-    monkeypatch.setattr(answer, "structured", simulate)
-    part = submit(client, q)
-    assert not calls and part["status"] == "evidence_only"
-    monkeypatch.setattr(settings, "allow_external_query", True)
-    result = submit(client, q)
-    assert "generation_disabled" in result["degraded"] and calls == [IntentResult]
-    vid = part["citations"][0]["version_id"]
-    try:
-        with database(write=True) as db:
-            db.get(Version, vid).can_generate_externally = True
-        result = submit(client, q)
-        assert calls[-1] is QuoteResult and "generation_failed" in result["degraded"]
-        assert result["text"] == part["text"]
-    finally:
-        with database(write=True) as db:
-            db.get(Version, vid).can_generate_externally = False
-
-
-def test_table_model_column_selection(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    from backend.core.config import settings
-
-    q = "RLZY-2026-0034 表 7 第 1 行的对接人"
-    chosen = "责任岗位"
-
-    async def fake_intent(schema: type, instruction: str, payload: str) -> IntentResult:
-        return IntentResult(intent="lookup", kb_ids=["hr"])
-
-    async def fake_column(schema: type, instruction: str, payload: str) -> ColumnResult:
-        assert schema is ColumnResult
-        return ColumnResult(column=chosen)
-
-    monkeypatch.setattr(intent, "structured", fake_intent)
-    monkeypatch.setattr(table, "structured", fake_column)
-    monkeypatch.setattr(settings, "allow_external_query", True)
-
-    offline = submit(client, q)
-    vid = offline["citations"][0]["version_id"]
-    try:
-        with database(write=True) as db:
-            db.get(Version, vid).can_generate_externally = True
-        answered = submit(client, q)
-        assert answered["status"] == "answered" and "绩效专员" in answered["text"]
-        chosen = "不存在的表头"
-        fallback = submit(client, q)
-        assert fallback["status"] == "evidence_only" and fallback["degraded"] == [
-            "generation_failed"
-        ]
-    finally:
-        with database(write=True) as db:
-            db.get(Version, vid).can_generate_externally = False
-
-
-def test_external_intent_refinement_and_guardrails(
+def test_model_boundaries_and_honest_refusal(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from backend.core.config import settings
 
-    seen_payloads: list[str] = []
+    q = "费用报销相关原始记录与凭证须至少保存几年？"
+    calls: list[type] = []
+    mode = "answered"
+
+    async def simulate(
+        schema: type, instruction: str, payload: str
+    ) -> QueryPlanResult | RagAnswerResult:
+        calls.append(schema)
+        if schema is QueryPlanResult:
+            return QueryPlanResult(
+                subqueries=[PlannedSubquery(text=q, intent="lookup", kb_ids=["finance"])]
+            )
+        if mode == "answered":
+            return RagAnswerResult(
+                answerable=True,
+                answer="根据费用报销工作指引，相关原始记录与凭证须至少保存 3 年。",
+                cited_indices=[1],
+            )
+        if mode == "no_evidence":
+            return RagAnswerResult(
+                answerable=False,
+                answer="当前可查阅的费用报销制度中未提及该问题的具体规定，因此无法回答。",
+                cited_indices=[],
+            )
+        raise TimeoutError("upstream llm timeout")
+
+    monkeypatch.setattr(intent, "structured", simulate)
+    monkeypatch.setattr(answer, "structured", simulate)
+
+    # 1. Global external query disabled -> offline fallback, no LLM calls, evidence_only
+    part = submit(client, q)
+    assert not calls and part["status"] == "evidence_only"
+    assert "generation_disabled" in part["degraded"]
+
+    # 2. Global enabled but document policy forbids external generation -> generation_disabled
+    monkeypatch.setattr(settings, "allow_external_query", True)
+    result = submit(client, q)
+    assert "generation_disabled" in result["degraded"] and calls == [QueryPlanResult]
+
+    vid = part["citations"][0]["version_id"]
+    try:
+        with database(write=True) as db:
+            db.get(Version, vid).can_generate_externally = True
+
+        # 3. Normal RAG synthesis -> answered with citation
+        mode = "answered"
+        answered = submit(client, q)
+        assert answered["status"] == "answered"
+        assert "3 年" in answered["text"]
+        assert len(answered["citations"]) == 1
+        assert "generation_failed" not in answered["degraded"]
+        assert "generation_disabled" not in answered["degraded"]
+
+        # 4. Honest refusal when evidence does not match -> no_evidence, NO generation_failed
+        mode = "no_evidence"
+        refused = submit(client, q)
+        assert refused["status"] == "no_evidence"
+        assert refused["citations"] == []
+        assert "generation_failed" not in refused["degraded"]
+        assert "无法回答" in refused["text"]
+
+        # 5. Real LLM timeout -> evidence_only + generation_failed
+        mode = "timeout"
+        failed = submit(client, q)
+        assert failed["status"] == "evidence_only"
+        assert "generation_failed" in failed["degraded"]
+        assert failed["citations"]
+    finally:
+        with database(write=True) as db:
+            db.get(Version, vid).can_generate_externally = False
+
+
+def test_external_intent_guardrails_and_memory_summary(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.core.config import settings
+
+    seen_plan_payloads: list[str] = []
+    summary_calls: list[str] = []
     mode = "valid"
 
-    async def fake_refine(schema: type, instruction: str, payload: str) -> IntentResult:
-        assert schema is IntentResult
-        seen_payloads.append(payload)
-        if mode == "unauthorized_kb":
-            return IntentResult(intent="lookup", kb_ids=["secret_kb"])
-        return IntentResult(intent="explain", kb_ids=["finance"])
+    async def fake_structured(
+        schema: type, instruction: str, payload: str
+    ) -> QueryPlanResult | RagAnswerResult | MemorySummaryResult:
+        if schema is QueryPlanResult:
+            seen_plan_payloads.append(payload)
+            if mode == "unauthorized_kb":
+                return QueryPlanResult(
+                    subqueries=[
+                        PlannedSubquery(
+                            text="费用报销工作指引适用范围",
+                            intent="lookup",
+                            kb_ids=["secret_kb"],
+                        )
+                    ]
+                )
+            return QueryPlanResult(
+                subqueries=[
+                    PlannedSubquery(
+                        text="费用报销工作指引适用范围",
+                        intent="explain",
+                        kb_ids=["finance"],
+                    )
+                ]
+            )
+        if schema is MemorySummaryResult:
+            summary_calls.append(payload)
+            return MemorySummaryResult(summary="用户此前多次咨询费用报销工作指引的适用范围。")
+        return RagAnswerResult(
+            answerable=True,
+            answer="费用报销工作指引适用于公司各部门的日常费用报销。",
+            cited_indices=[1],
+        )
 
-    monkeypatch.setattr(intent, "structured", fake_refine)
+    monkeypatch.setattr(intent, "structured", fake_structured)
+    monkeypatch.setattr(answer, "structured", fake_structured)
     monkeypatch.setattr(settings, "allow_external_query", True)
 
-    # Valid refinement with authorized KB
-    part = submit(client, "费用报销工作指引适用范围")
-    assert part["status"] == "evidence_only" and len(seen_payloads) == 1
-    assert "授权知识库" in seen_payloads[0]
+    # Valid planning with authorized KB
+    cid, part = submit_with_cid(client, "费用报销工作指引适用范围")
+    assert part["status"] == "evidence_only" and len(seen_plan_payloads) == 1
+    assert "授权知识库目录" in seen_plan_payloads[0]
+
+    # Multi-turn history exceeds 6 turns (12 messages) -> triggers rolling memory summary
+    for i in range(6):
+        _, _ = submit_with_cid(client, f"那它的第 {i + 1} 个细节呢？", cid)
+    assert len(summary_calls) >= 1
+
+    # Next turn receives memory_summary in planning payload
+    _, _ = submit_with_cid(client, "再确认一下这个规定？", cid)
+    assert "会话记忆摘要：" in seen_plan_payloads[-1]
 
     # Unauthorized KB returned by external model -> safely downgraded to clarify (unclear)
     mode = "unauthorized_kb"

@@ -29,8 +29,8 @@ def run() -> None:
         calls = []
 
         async def verify_call(schema: type, instruction: str, payload: str) -> object:
-            if schema.__name__ == "QuoteResult":
-                assert "相关原始记录与凭证须至少保存" in payload and len(payload) < 180
+            if schema.__name__ == "RagAnswerResult":
+                assert "相关原始记录与凭证须至少保存" in payload
             result = await structured(schema, instruction, payload)
             calls.append(schema.__name__)
             return result
@@ -60,8 +60,8 @@ def run() -> None:
                 part = json.loads(response.text.splitlines()[4][6:])
                 print(calls, part.get("status"), part.get("degraded"))
                 assert (
-                    calls == ["IntentResult", "QuoteResult"]
-                    and "3年" in part["text"]
+                    calls == ["QueryPlanResult", "RagAnswerResult"]
+                    and any(tok in part["text"] for tok in ("3年", "3 年", "三年"))
                     and part["citations"]
                 )
         finally:

@@ -53,6 +53,7 @@ def ask(
     return start, part
 
 
+@pytest.mark.usefixtures("enable_mock_llm")
 @pytest.mark.parametrize("chapter", ["", "第 2 章"])
 def test_exact(client: TestClient, chapter: str) -> None:
     start, part = ask(client, f"按 RLZY-2026-0034 {chapter} 表 7，申请交给谁？")
@@ -66,6 +67,7 @@ def test_exact(client: TestClient, chapter: str) -> None:
     assert "3工作日" in follow["text"] and follow["citations"][0]["location"] == cite["location"]
 
 
+@pytest.mark.usefixtures("enable_mock_llm")
 def test_history(client: TestClient) -> None:
     start, part = ask(client, "考勤手册表 1 申请要多久？")
     assert part["status"] == "clarify" and len(part["choices"]) == 2
@@ -85,6 +87,7 @@ def test_history(client: TestClient) -> None:
     assert client.get(API + "/turns/" + start["turn_id"]).status_code == 404
 
 
+@pytest.mark.usefixtures("enable_mock_llm")
 @pytest.mark.parametrize(
     ("q", "expected"),
     [
@@ -96,14 +99,17 @@ def test_history(client: TestClient) -> None:
         ("XYZ-2000-9999 表1申请岗位", "no_evidence"),
         ("报销申请时限", "clarify"),
         ("考勤手册表1", "clarify"),
-        ("费用报销相关原始记录与凭证须至少保存几年？", "evidence_only"),
     ],
 )
 def test_intent(client: TestClient, q: str, expected: str) -> None:
     _, part = ask(client, q)
     assert part["status"] == expected
-    if expected == "evidence_only":
-        assert "3年" in part["text"] and "generation_disabled" in part["degraded"]
+
+
+def test_offline_generation_disabled(client: TestClient) -> None:
+    _, part = ask(client, "费用报销相关原始记录与凭证须至少保存几年？")
+    assert part["status"] == "evidence_only"
+    assert "3年" in part["text"] and "generation_disabled" in part["degraded"]
 
 
 def test_finance_and_revocation(client: TestClient) -> None:
@@ -152,6 +158,7 @@ def test_replay_and_conflict(client: TestClient) -> None:
     assert turn["parts"] == [part]
 
 
+@pytest.mark.usefixtures("enable_mock_llm")
 def test_cancel_and_parallel(client: TestClient) -> None:
     cid = ask(client, "考勤手册表1申请要多久")[0]["conversation_id"]
     sid = client.cookies["sid"]
@@ -159,7 +166,7 @@ def test_cancel_and_parallel(client: TestClient) -> None:
         user=authenticate_session(sid),
         sid=sid,
         request_id=new_id(),
-        can_send_query_externally=False,
+        can_send_query_externally=True,
     )
     svc = app.state.conversations
     key = new_id()
@@ -176,6 +183,7 @@ def test_cancel_and_parallel(client: TestClient) -> None:
     assert "3工作日" in ask(client, "两江工厂", cid, key)[1]["text"]
 
 
+@pytest.mark.usefixtures("enable_mock_llm")
 def test_failed_commit(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     cid = ask(client, "RLZY-2026-0034 表7申请交给谁？")[0]["conversation_id"]
 

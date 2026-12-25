@@ -76,7 +76,7 @@ def test_disconnect(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None
         assert "event: done" in result.text and "4工作日" in result.text
 
 
-def test_persistent_saver(client: TestClient) -> None:
+def test_persistent_saver(client: TestClient, enable_mock_llm: None) -> None:
     first = client.post(
         "/api/v1/turns",
         headers={"Idempotency-Key": new_id()},

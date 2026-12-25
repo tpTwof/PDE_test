@@ -84,7 +84,9 @@ def _ask_turn(server: TestClient, question: str, key: str) -> tuple[str, list[di
     return turn_id, parts
 
 
-def test_feedback_dispatch_isolation_reopen_and_resolution(server: TestClient) -> None:
+def test_feedback_dispatch_isolation_reopen_and_resolution(
+    server: TestClient, enable_mock_llm: None
+) -> None:
     _create_kb_admin(server, "kb_hr_m5", "hr")
     _create_kb_admin(server, "kb_fin_m5", "finance")
 

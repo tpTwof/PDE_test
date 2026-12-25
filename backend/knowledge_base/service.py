@@ -41,7 +41,6 @@ __all__ = [
     "fuse_rankings",
     "list_visible_bases",
     "list_visible_documents",
-    "match_row_label",
     "read_evidence",
     "retrieve_evidence",
     "select_bases",
@@ -67,18 +66,6 @@ def list_visible_bases(context: RequestContext) -> list[KnowledgeBaseEntry]:
         for k, v in BASES.items()
         if any(d.kb_id == k for d in docs)
     ]
-
-
-def match_row_label(
-    context: RequestContext, question: str, table_no: int | None, document_no: str | None
-) -> str | None:
-    docs = narrow_documents(repository.visible_documents(context), question)
-    ids = [d.version_id for d in docs if not document_no or d.document_no == document_no]
-    matches = repository.matching_labels(ids, table_no, question)
-    labels = [v for v in matches if not any(v != other and v in other for other in matches)]
-    if len(labels) > 1:
-        raise ValueError("多个行条件需要澄清")
-    return labels[0] if labels else None
 
 
 def select_bases(catalog: list[KnowledgeBaseEntry], text: str) -> list[str]:
@@ -213,7 +200,7 @@ def retrieve_evidence(
 
     if vector_ok:
         fused = fuse_rankings(keyword_hits, vector_hits)
-        selected = rows if c.stage else [row_map[h.evidence_id] for h in fused[:5]]
+        selected = rows if c.stage else [row_map[h.evidence_id] for h in fused[:6]]
         refs = [
             EvidenceRef(
                 evidence_id=r.evidence_id,

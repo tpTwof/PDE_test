@@ -221,7 +221,7 @@ def test_hybrid_retrieval_degradation_and_fusion(server, monkeypatch: pytest.Mon
         assert res_hybrid.degraded == []
         assert res_hybrid.hits and res_hybrid.hits[0].fused_rank == 1
         assert any(h.vector_rank is not None for h in res_hybrid.hits)
-        assert len(res_hybrid.evidence) <= 5
+        assert len(res_hybrid.evidence) <= 6
 
         # 4. Simulated embedding runtime error -> fallback with embedding_failed
         embedding.set_embedding_provider(FakeEmbeddingProvider(fail_query=True))

@@ -38,6 +38,29 @@ def client(server: TestClient) -> TestClient:
     return server
 
 
+@pytest.fixture()
+def enable_mock_llm(monkeypatch: pytest.MonkeyPatch):
+    """Enable external query + document generation flags with a deterministic test LLM double."""
+    from sqlalchemy import update
+
+    from backend.chat.nodes import answer, intent
+    from backend.core.config import settings
+    from backend.core.database import database
+    from backend.knowledge_base.model import Version
+    from tests.mock_llm import mock_structured
+
+    monkeypatch.setattr(settings, "allow_external_query", True)
+    monkeypatch.setattr(intent, "structured", mock_structured)
+    monkeypatch.setattr(answer, "structured", mock_structured)
+    with database(write=True) as db:
+        db.execute(update(Version).values(can_generate_externally=True))
+    try:
+        yield
+    finally:
+        with database(write=True) as db:
+            db.execute(update(Version).values(can_generate_externally=False))
+
+
 def sign_in(client: TestClient, username: str) -> None:
     accounts = dict(
         line.split() for line in (Path(_temp.name) / "accounts.txt").read_text().splitlines()

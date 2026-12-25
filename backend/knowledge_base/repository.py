@@ -216,22 +216,6 @@ def find_fragments(
         return [r for r in rows if stage is None or stage in r.cells.values()]
 
 
-def matching_labels(ids: list[str], table_no: int | None, question: str) -> set[str]:
-    """Discover row selectors from authorized cells, before applying a row number."""
-    query = select(Fragment.original).where(
-        Fragment.version_id.in_(ids), Fragment.table_no.is_not(None)
-    )
-    if table_no:
-        query = query.where(Fragment.table_no == table_no)
-    with database() as db:
-        return {
-            value
-            for row in db.scalars(query)
-            for line in row.splitlines()
-            if len(value := line.partition("：")[2]) >= 2 and value.isalpha() and value in question
-        }
-
-
 def list_managed_kbs(
     context: RequestContext, limit: int, cursor: str | None
 ) -> KnowledgeBasePageResponse:
