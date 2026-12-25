@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import * as api from "../../api/client";
 import { Dialog } from "../../components/Dialog";
+import { Select } from "../../components/Select";
 
 type T = api.Types;
 
@@ -285,26 +286,24 @@ export default function AdminPanel({
                   编辑成员：{editing.display_name} ({editing.username})
                 </h4>
                 <label htmlFor="edit-dept">任职部门</label>
-                <div className="entry">
-                  <select
-                    id="edit-dept"
-                    value={editDept}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setEditDept(next);
-                      if (next !== editing.department_id) {
-                        setEditSpecialist(false);
-                      }
-                    }}
-                  >
-                    <option value="">未分配部门</option>
-                    {departments.map((d) => (
-                      <option key={d.department_id} value={d.department_id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <Select
+                  id="edit-dept"
+                  value={editDept}
+                  ariaLabel="任职部门"
+                  onChange={(next) => {
+                    setEditDept(next);
+                    if (next !== editing.department_id) {
+                      setEditSpecialist(false);
+                    }
+                  }}
+                  options={[
+                    { value: "", label: "未分配部门" },
+                    ...departments.map((d) => ({
+                      value: d.department_id,
+                      label: d.name,
+                    })),
+                  ]}
+                />
 
                 <label className="checkRow">
                   <input
@@ -317,20 +316,19 @@ export default function AdminPanel({
                 </label>
 
                 <label htmlFor="edit-ka">知识管理员分管库（仅维护权限，不扩大阅读范围）</label>
-                <div className="entry">
-                  <select
-                    id="edit-ka"
-                    value={editKnowledgeKb}
-                    onChange={(e) => setEditKnowledgeKb(e.target.value)}
-                  >
-                    <option value="">无</option>
-                    {departments.map((d) => (
-                      <option key={d.department_id} value={d.department_id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <Select
+                  id="edit-ka"
+                  value={editKnowledgeKb}
+                  ariaLabel="知识管理员分管库"
+                  onChange={setEditKnowledgeKb}
+                  options={[
+                    { value: "", label: "无" },
+                    ...departments.map((d) => ({
+                      value: d.department_id,
+                      label: d.name,
+                    })),
+                  ]}
+                />
 
                 <label className="checkRow">
                   <input
@@ -351,18 +349,16 @@ export default function AdminPanel({
                 </label>
 
                 <label htmlFor="edit-status">账号状态</label>
-                <div className="entry">
-                  <select
-                    id="edit-status"
-                    value={editStatus}
-                    onChange={(e) =>
-                      setEditStatus(e.target.value as "active" | "disabled")
-                    }
-                  >
-                    <option value="active">正常</option>
-                    <option value="disabled">停用</option>
-                  </select>
-                </div>
+                <Select
+                  id="edit-status"
+                  value={editStatus}
+                  ariaLabel="账号状态"
+                  onChange={(v) => setEditStatus(v as "active" | "disabled")}
+                  options={[
+                    { value: "active", label: "正常" },
+                    { value: "disabled", label: "停用" },
+                  ]}
+                />
 
                 <div className="actions">
                   <button type="button" onClick={() => setEditing(null)}>
@@ -450,24 +446,23 @@ export default function AdminPanel({
                 </div>
                 {r.status === "pending" && (
                   <div className="reviewControls">
-                    <select
-                      aria-label="确认部门"
+                    <Select
+                      size="sm"
+                      ariaLabel="确认部门"
                       value={
                         reviewDepts[r.request_id] || r.requested_department_id
                       }
-                      onChange={(e) =>
+                      onChange={(val) =>
                         setReviewDepts((prev) => ({
                           ...prev,
-                          [r.request_id]: e.target.value,
+                          [r.request_id]: val,
                         }))
                       }
-                    >
-                      {departments.map((d) => (
-                        <option key={d.department_id} value={d.department_id}>
-                          {d.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={departments.map((d) => ({
+                        value: d.department_id,
+                        label: d.name,
+                      }))}
+                    />
                     <input
                       placeholder="审核备注（驳回原因等，可选）"
                       value={reviewNotes[r.request_id] ?? ""}
@@ -478,10 +473,10 @@ export default function AdminPanel({
                         }))
                       }
                     />
-                    <div className="actions">
+                    <div className="cardActions">
                       <button
                         type="button"
-                        className="danger"
+                        className="btnSm dangerBtn"
                         disabled={busy}
                         onClick={() => handleReview(r, "rejected")}
                       >
@@ -489,7 +484,7 @@ export default function AdminPanel({
                       </button>
                       <button
                         type="button"
-                        className="primary"
+                        className="btnSm primaryBtn"
                         disabled={busy}
                         onClick={() => handleReview(r, "approved")}
                       >
@@ -506,20 +501,16 @@ export default function AdminPanel({
         {tab === "invitations" && (
           <form className="adminForm" onSubmit={handleCreateInvite}>
             <label htmlFor="inv-dept">绑定部门</label>
-            <div className="entry">
-              <select
-                id="inv-dept"
-                value={inviteDept}
-                onChange={(e) => setInviteDept(e.target.value)}
-                required
-              >
-                {departments.map((d) => (
-                  <option key={d.department_id} value={d.department_id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Select
+              id="inv-dept"
+              value={inviteDept}
+              ariaLabel="绑定部门"
+              onChange={setInviteDept}
+              options={departments.map((d) => ({
+                value: d.department_id,
+                label: d.name,
+              }))}
+            />
             <label htmlFor="inv-hours">有效期（小时）</label>
             <div className="entry">
               <input

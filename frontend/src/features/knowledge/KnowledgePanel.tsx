@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import * as api from "../../api/client";
 import { Dialog } from "../../components/Dialog";
+import { Select } from "../../components/Select";
 
 type T = api.Types;
 
@@ -40,6 +41,7 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
   const [feedbacks, setFeedbacks] = useState<T["FeedbackItemResponse"][]>([]);
   const [stateFilter, setStateFilter] = useState<string>("");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [selectedFileName, setSelectedFileName] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -129,6 +131,7 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
       if (done.state === "succeeded") {
         setNotice("文档已解析为草稿，请核对切片并配置发布策略。");
         formEl.reset();
+        setSelectedFileName("");
         setUploadOpen(false);
       } else {
         setError(done.error?.message ?? "文档导入失败");
@@ -259,24 +262,22 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
     <Dialog title="知识治理与反馈处理" close={onClose} wide>
       <div className="panelShell">
         <div className="panelHeaderBar">
-          <div className="kbSelectWrap">
-            <FolderOpen size={16} />
-            <select
-              value={kbId}
-              onChange={(e) => {
-                setKbId(e.target.value);
-                setNotice("");
-                setError("");
-              }}
-              aria-label="选择知识库"
-            >
-              {kbs.map((kb) => (
-                <option key={kb.kb_id} value={kb.kb_id}>
-                  {kb.name} ({kb.kb_id})
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            className="kbSelect"
+            value={kbId}
+            onChange={(val) => {
+              setKbId(val);
+              setNotice("");
+              setError("");
+            }}
+            ariaLabel="选择知识库"
+            placeholder="请选择知识库"
+            icon={<FolderOpen size={16} />}
+            options={kbs.map((kb) => ({
+              value: kb.kb_id,
+              label: `${kb.name} (${kb.kb_id})`,
+            }))}
+          />
           <div className="morphTabs" role="tablist" aria-label="治理功能切换">
             <button
               type="button"
@@ -324,19 +325,20 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
               <div className="kbToolbar">
                 <div className="filterGroup">
                   <small>状态筛选</small>
-                  <select
-                    className="compactSelect"
+                  <Select
+                    size="sm"
                     value={stateFilter}
-                    onChange={(e) => setStateFilter(e.target.value)}
-                    aria-label="筛选状态"
-                  >
-                    <option value="">全部状态</option>
-                    <option value="draft">草稿</option>
-                    <option value="published">已发布</option>
-                    <option value="processing">解析中</option>
-                    <option value="retired">已撤回</option>
-                    <option value="failed">失败</option>
-                  </select>
+                    onChange={setStateFilter}
+                    ariaLabel="筛选状态"
+                    options={[
+                      { value: "", label: "全部状态" },
+                      { value: "draft", label: "草稿" },
+                      { value: "published", label: "已发布" },
+                      { value: "processing", label: "解析中" },
+                      { value: "retired", label: "已撤回" },
+                      { value: "failed", label: "失败" },
+                    ]}
+                  />
                 </div>
                 <button
                   type="button"
@@ -359,13 +361,22 @@ export default function KnowledgePanel({ onClose }: { onClose: () => void }) {
                     <strong>导入新版本（DOCX，≤10 MiB）</strong>
                     <small>上传后解析为草稿，审核切片并发布后生效</small>
                   </div>
-                  <input
-                    className="compactInput fileInput"
-                    type="file"
-                    name="file"
-                    accept=".docx"
-                    required
-                  />
+                  <label className="filePicker">
+                    <Upload size={15} />
+                    <span>
+                      {selectedFileName || "点击选择 DOCX 文档文件（≤10 MiB）"}
+                    </span>
+                    <input
+                      className="srOnly"
+                      type="file"
+                      name="file"
+                      accept=".docx"
+                      required
+                      onChange={(e) =>
+                        setSelectedFileName(e.target.files?.[0]?.name ?? "")
+                      }
+                    />
+                  </label>
                   <div className="fieldGrid">
                     <input
                       className="compactInput"

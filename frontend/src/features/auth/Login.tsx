@@ -10,6 +10,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { Brand } from "../../components/Mark";
+import { Select } from "../../components/Select";
 import {
   ApiError,
   getAuthConfig,
@@ -20,48 +21,6 @@ import {
 } from "../../api/client";
 import { consumeSsoErrorFromUrl } from "./sso";
 
-function Landscape() {
-  return (
-    <svg
-      className="landscape"
-      viewBox="0 0 700 600"
-      preserveAspectRatio="xMidYMax slice"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="forest" x2="0.2" y2="1">
-          <stop stopColor="#239478" />
-          <stop offset="1" stopColor="#0d5148" />
-        </linearGradient>
-      </defs>
-      <circle cx="482" cy="210" r="63" fill="#f4b776" />
-      <path d="M0 300 Q160 315 370 268 T700 238 V600 H0" fill="#c1e6d6" />
-      <path d="M0 330Q180 140 400 285 T720 300V610H0" fill="#83c7b1" />
-      <path d="M-20 440C220 510 430 206 720 200V610H-20" fill="#4aab91" />
-      <path d="M-10 284C160 280 370 520 720 305V610H-10" fill="url(#forest)" />
-      {Array.from({ length: 34 }, (_, i) => (
-        <path
-          key={i}
-          d={`M-8 ${284 + i * 8} C180 ${295 + i * 4} 342 ${540 + i * 10} 720 ${303 + i * 9}`}
-          stroke="#c3efdb"
-          opacity=".44"
-          strokeWidth="1.2"
-          fill="none"
-        />
-      ))}
-      {Array.from({ length: 24 }, (_, i) => (
-        <path
-          key={i}
-          d={`M340 ${341 + i * 2.35} Q520 ${217 + i * 5} 720 ${200 + i * 4}`}
-          stroke="#d3f4dc"
-          opacity=".45"
-          fill="none"
-        />
-      ))}
-    </svg>
-  );
-}
-
 export default function Login({
   onLogin,
 }: {
@@ -70,6 +29,7 @@ export default function Login({
   const [mode, setMode] = useState<"login" | "register">("login");
   const [regMode, setRegMode] = useState<"invite" | "apply">("invite");
   const [departments, setDepartments] = useState<Types["Department"][]>([]);
+  const [regDept, setRegDept] = useState("");
   const [authConfig, setAuthConfig] = useState<Types["AuthConfigResponse"]>({
     sso_enabled: false,
     allow_password_login: true,
@@ -156,13 +116,19 @@ export default function Login({
       if (regMode === "invite") {
         payload.invitation_code = String(form.get("invitation_code")).trim();
       } else {
-        payload.department_id = String(form.get("department_id")).trim();
+        if (!regDept) {
+          setError("请选择申请部门");
+          setBusy(false);
+          return;
+        }
+        payload.department_id = regDept;
       }
       const res = await register(payload);
       if (res.status === "active" && res.user) {
         onLogin(res.user);
       } else {
         setNotice(res.message);
+        setRegDept("");
         event.currentTarget.reset();
       }
     } catch (e) {
@@ -184,17 +150,9 @@ export default function Login({
 
   return (
     <main className="login">
-      <section className="cover">
-        <Brand />
-        <h1>
-          让每个答案，
-          <br />
-          都有据可查。
-        </h1>
-        <Landscape />
-      </section>
       <div className="sign">
-        {configLoading ? (
+        <div className="signCard">
+          {configLoading ? (
           <div className="sso-only configLoading" aria-live="polite">
             <Brand />
             <h2>登录知页</h2>
@@ -415,17 +373,19 @@ export default function Login({
             ) : (
               <>
                 <label htmlFor="reg-dept">申请部门</label>
-                <div className="entry">
-                  <Building2 />
-                  <select id="reg-dept" name="department_id" required>
-                    <option value="">请选择开放部门</option>
-                    {departments.map((d) => (
-                      <option key={d.department_id} value={d.department_id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <Select
+                  id="reg-dept"
+                  name="department_id"
+                  value={regDept}
+                  onChange={setRegDept}
+                  ariaLabel="申请部门"
+                  placeholder="请选择开放部门"
+                  icon={<Building2 size={18} />}
+                  options={departments.map((d) => ({
+                    value: d.department_id,
+                    label: d.name,
+                  }))}
+                />
               </>
             )}
             {notice && (
@@ -448,6 +408,7 @@ export default function Login({
             </button>
           </form>
         )}
+        </div>
       </div>
     </main>
   );
