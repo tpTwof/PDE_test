@@ -17,17 +17,21 @@ from backend.conversation import router as conversation
 from backend.conversation import schema as turns
 from backend.conversation.service import Conversations
 from backend.core.config import ROOT
-from backend.core.database import Base, engine
+from backend.core.database import engine, ensure_schema
 from backend.core.exceptions import Failure
 from backend.core.schema import Schema, new_id
 from backend.infrastructure.checkpointer import open_checkpointer
+from backend.knowledge_base import router as knowledge_base
 from backend.knowledge_base import schema as evidence
+from backend.knowledge_base.service import initialize_knowledge_bases, recover_jobs
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    Base.metadata.create_all(engine)
+    ensure_schema(engine)
     initialize_accounts()
+    initialize_knowledge_bases()
+    recover_jobs()
     types = [
         t
         for module in (schema, turns, evidence)
@@ -64,16 +68,39 @@ def validate_request(request: Request) -> None:
             not request.headers.get("origin") and origin.startswith(str(request.base_url))
         ):
             raise Failure(403)
-        if (
-            request.headers.get("content-length", "0") != "0"
-            and request.headers.get("content-type", "").split(";")[0] != "application/json"
-        ):
-            raise Failure(415)
+        ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        is_version_upload = (
+            request.method == "POST"
+            and request.url.path.startswith("/api/v1/admin/knowledge-bases/")
+            and request.url.path.endswith("/versions")
+        )
+        if request.headers.get("content-length", "0") != "0":
+            if is_version_upload:
+                if ctype != "multipart/form-data":
+                    raise Failure(415)
+            elif ctype != "application/json":
+                raise Failure(415)
     if request.method == "GET":
-        if request.url.path.endswith(("/conversations", "/turns", "/admin/users")):
+        if request.url.path.endswith(
+            (
+                "/conversations",
+                "/turns",
+                "/admin/users",
+                "/admin/knowledge-bases",
+                "/evidence",
+            )
+        ):
             allowed = {"cursor", "limit"}
         elif request.url.path.endswith("/admin/registration-requests"):
             allowed = {"cursor", "limit", "status"}
+        elif request.url.path.startswith(
+            "/api/v1/admin/knowledge-bases/"
+        ) and request.url.path.endswith("/versions"):
+            allowed = {"cursor", "limit", "document_no", "state"}
+        elif request.url.path.endswith("/auth/sso/callback"):
+            allowed = {"code", "state"}
+        elif request.url.path.endswith("/admin/feedback"):
+            allowed = {"cursor", "limit", "kb_id"}
         else:
             allowed = set()
     else:
@@ -111,7 +138,7 @@ class RequestMiddleware:
 
 
 app.add_middleware(RequestMiddleware)
-for module in (auth, chat, conversation):
+for module in (auth, chat, conversation, knowledge_base):
     app.include_router(module.router, prefix="/api/v1")
 if (ROOT / "frontend/dist").is_dir():
     app.mount("/", StaticFiles(directory=ROOT / "frontend/dist", html=True))

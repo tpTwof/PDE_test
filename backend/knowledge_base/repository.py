@@ -1,14 +1,101 @@
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from backend.auth.schema import RequestContext
-from backend.core.database import database
+from backend.core.database import database, lock_for_update
 from backend.core.exceptions import Failure
+from backend.core.schema import ErrorResponse, new_id
 
-from .model import Fragment, Version
-from .policy import can_access
-from .schema import AccessPurpose, DocumentFragment, DocumentVersion, Evidence, EvidenceRef
+from .model import AdminIdempotency, Fragment, IndexJobRow, KnowledgeBaseRow, Version
+from .policy import (
+    DEFAULT_KNOWLEDGE_BASES,
+    can_access,
+    can_manage_kb,
+    can_review_kb,
+    resolve_draft_policy,
+    resolve_effective_policy,
+)
+from .schema import (
+    AccessPurpose,
+    DocumentFragment,
+    DocumentPolicy,
+    DocumentVersion,
+    DocumentVersionPageResponse,
+    DocumentVersionResponse,
+    Evidence,
+    EvidencePageResponse,
+    EvidenceRef,
+    IndexJob,
+    KnowledgeBase,
+    KnowledgeBasePageResponse,
+    VersionState,
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _paginate[T](
+    items: list[T], ids: list[str], limit: int, cursor: str | None
+) -> tuple[list[T], str | None]:
+    start = 0
+    if cursor is not None:
+        if cursor not in ids:
+            raise Failure(422, "无效的分页游标")
+        start = ids.index(cursor) + 1
+    page = items[start : start + limit]
+    next_cursor = ids[start + limit - 1] if start + limit < len(items) else None
+    return page, next_cursor
+
+
+def _to_kb(row: KnowledgeBaseRow) -> KnowledgeBase:
+    return KnowledgeBase(
+        kb_id=row.kb_id,
+        name=row.name,
+        scope=row.scope,
+        owner_group_id=row.owner_group_id,
+        reviewer_group_ids=list(row.reviewer_group_ids or []),
+    )
+
+
+def _to_version_response(doc: Version) -> DocumentVersionResponse:
+    return DocumentVersionResponse(
+        kb_id=doc.kb_id,
+        document_id=doc.document_id,
+        version_id=doc.version_id,
+        document_no=doc.document_no,
+        version=doc.version,
+        title=doc.title,
+        applicability=doc.applicability or "",
+        state=doc.state,
+        revision=doc.revision,
+        policy=resolve_draft_policy(doc),
+        effective_policy=resolve_effective_policy(doc),
+    )
+
+
+def _to_job(row: IndexJobRow) -> IndexJob:
+    return IndexJob(
+        job_id=row.job_id,
+        request_id=row.request_id,
+        version_id=row.version_id,
+        kind=row.kind,
+        state=row.state,
+        error=ErrorResponse.model_validate(row.error) if row.error else None,
+    )
+
+
+def seed_knowledge_bases() -> None:
+    ts = _now_iso()
+    with database(write=True) as db:
+        for item in DEFAULT_KNOWLEDGE_BASES:
+            if not db.get(KnowledgeBaseRow, item["kb_id"]):
+                db.add(KnowledgeBaseRow(**item, updated_at=ts))
 
 
 def import_version(
@@ -20,7 +107,22 @@ def import_version(
             if existing.checksum != checksum:
                 raise ValueError(f"{doc.document_no} 同版本内容发生变化")
             return 0
-        db.add(Version(**doc.model_dump(), readers=readers, checksum=checksum))
+        pol = DocumentPolicy(
+            reader_group_ids=list(readers),
+            can_embed_externally=False,
+            can_generate_externally=False,
+        ).model_dump()
+        db.add(
+            Version(
+                **doc.model_dump(),
+                readers=readers,
+                checksum=checksum,
+                state="published",
+                policy=pol,
+                effective_policy=pol,
+                updated_at=_now_iso(),
+            )
+        )
         count = 0
         for count, fragment in enumerate(fragments, 1):
             loc = fragment.location
@@ -128,3 +230,557 @@ def matching_labels(ids: list[str], table_no: int | None, question: str) -> set[
             for line in row.splitlines()
             if len(value := line.partition("：")[2]) >= 2 and value.isalpha() and value in question
         }
+
+
+def list_managed_kbs(
+    context: RequestContext, limit: int, cursor: str | None
+) -> KnowledgeBasePageResponse:
+    with database() as db:
+        rows = list(
+            db.scalars(
+                select(KnowledgeBaseRow).order_by(
+                    KnowledgeBaseRow.updated_at.desc(), KnowledgeBaseRow.kb_id.desc()
+                )
+            )
+        )
+        allowed = [_to_kb(r) for r in rows if can_manage_kb(context, r)]
+        page, next_cursor = _paginate(allowed, [k.kb_id for k in allowed], limit, cursor)
+        return KnowledgeBasePageResponse(items=page, next_cursor=next_cursor)
+
+
+def _require_managed_kb(db, context: RequestContext, kb_id: str) -> KnowledgeBaseRow:
+    kb = db.get(KnowledgeBaseRow, kb_id)
+    if not kb:
+        raise Failure(404)
+    if not can_manage_kb(context, kb):
+        raise Failure(403, "无权管理该知识库")
+    return kb
+
+
+def list_kb_versions(
+    context: RequestContext,
+    kb_id: str,
+    limit: int,
+    cursor: str | None,
+    document_no: str | None,
+    state: VersionState | None,
+) -> DocumentVersionPageResponse:
+    with database() as db:
+        _require_managed_kb(db, context, kb_id)
+        stmt = (
+            select(Version)
+            .where(Version.kb_id == kb_id)
+            .order_by(Version.updated_at.desc(), Version.version_id.desc())
+        )
+        if document_no:
+            stmt = stmt.where(Version.document_no == document_no)
+        if state:
+            stmt = stmt.where(Version.state == state)
+        rows = [_to_version_response(v) for v in db.scalars(stmt)]
+        page, next_cursor = _paginate(rows, [v.version_id for v in rows], limit, cursor)
+        return DocumentVersionPageResponse(items=page, next_cursor=next_cursor)
+
+
+def get_version_for_admin(context: RequestContext, version_id: str) -> DocumentVersionResponse:
+    with database() as db:
+        doc = db.get(Version, version_id)
+        if not doc:
+            raise Failure(404)
+        _require_managed_kb(db, context, doc.kb_id)
+        return _to_version_response(doc)
+
+
+def list_version_evidence(
+    context: RequestContext, version_id: str, limit: int, cursor: str | None
+) -> EvidencePageResponse:
+    with database() as db:
+        doc = db.get(Version, version_id)
+        if not doc:
+            raise Failure(404)
+        kb = _require_managed_kb(db, context, doc.kb_id)
+        if doc.state == "draft":
+            if not can_review_kb(context, kb):
+                raise Failure(403, "缺少该知识库的草稿审核权限")
+        elif doc.state == "published":
+            if not can_access(context, doc, "read"):
+                raise Failure(403, "无权读取该已发布版本原文")
+        else:
+            raise Failure(404)
+        rows = [
+            Evidence.model_validate(f)
+            for f in db.scalars(select(Fragment).where(Fragment.version_id == version_id))
+        ]
+        rows.sort(
+            key=lambda r: (
+                int(r.evidence_id.rsplit("-", 1)[1])
+                if "-" in r.evidence_id and r.evidence_id.rsplit("-", 1)[1].isdigit()
+                else 0
+            )
+        )
+        page, next_cursor = _paginate(rows, [r.evidence_id for r in rows], limit, cursor)
+        return EvidencePageResponse(items=page, next_cursor=next_cursor)
+
+
+def create_ingest_version_and_job(
+    context: RequestContext,
+    kb_id: str,
+    *,
+    document_no: str,
+    version: str,
+    title: str,
+    applicability: str,
+    checksum: str,
+    file_path: str,
+    idempotency_key: str,
+) -> tuple[IndexJob, bool]:
+    """Create a processing version + queued ingest job, respecting 24h idempotency.
+
+    Returns (job, is_new_job).
+    """
+    ts = _now_iso()
+    expires = (datetime.now(UTC) + timedelta(hours=24)).isoformat().replace("+00:00", "Z")
+    req_hash = sha256(
+        f"{kb_id}|{document_no}|{version}|{title}|{applicability}|{checksum}".encode()
+    ).hexdigest()
+    with database(write=True) as db:
+        _require_managed_kb(db, context, kb_id)
+        idem = db.scalar(
+            lock_for_update(
+                select(AdminIdempotency).where(
+                    AdminIdempotency.user_id == context.user.user_id,
+                    AdminIdempotency.operation == "ingest",
+                    AdminIdempotency.target_id == kb_id,
+                    AdminIdempotency.idempotency_key == idempotency_key,
+                )
+            )
+        )
+        if idem and idem.expires_at > ts:
+            if idem.request_hash != req_hash:
+                raise Failure(409, "幂等键已用于不同的请求内容")
+            existing_job = db.get(IndexJobRow, idem.job_id)
+            if existing_job:
+                return _to_job(existing_job), False
+        elif idem:
+            db.delete(idem)
+
+        document_id = uuid5(NAMESPACE_URL, kb_id + document_no).hex
+        dup = db.scalar(
+            select(Version).where(Version.document_id == document_id, Version.version == version)
+        )
+        if dup:
+            raise Failure(409, f"文档 {document_no} 的版本 {version} 已存在")
+
+        version_id = uuid5(NAMESPACE_URL, document_id + version).hex
+        empty_policy = DocumentPolicy().model_dump()
+        db.add(
+            Version(
+                version_id=version_id,
+                document_id=document_id,
+                kb_id=kb_id,
+                document_no=document_no,
+                title=title,
+                topic=title[:64],
+                kind="制度",
+                factory="未标工厂",
+                version=version,
+                revision=1,
+                checksum=checksum,
+                is_published=False,
+                readers=[],
+                can_generate_externally=False,
+                can_embed_externally=False,
+                applicability=applicability,
+                state="processing",
+                policy=empty_policy,
+                effective_policy=empty_policy,
+                updated_at=ts,
+            )
+        )
+        job_id = new_id()
+        job = IndexJobRow(
+            job_id=job_id,
+            request_id=context.request_id,
+            kb_id=kb_id,
+            version_id=version_id,
+            kind="ingest",
+            state="queued",
+            actor_user_id=context.user.user_id,
+            expected_revision=1,
+            file_path=file_path,
+            created_at=ts,
+            updated_at=ts,
+        )
+        db.add(job)
+        db.add(
+            AdminIdempotency(
+                user_id=context.user.user_id,
+                operation="ingest",
+                target_id=kb_id,
+                idempotency_key=idempotency_key,
+                request_hash=req_hash,
+                job_id=job_id,
+                expires_at=expires,
+            )
+        )
+        db.flush()
+        return _to_job(job), True
+
+
+def get_job_for_admin(context: RequestContext, job_id: str) -> IndexJob:
+    with database() as db:
+        job = db.get(IndexJobRow, job_id)
+        if not job:
+            raise Failure(404)
+        _require_managed_kb(db, context, job.kb_id)
+        return _to_job(job)
+
+
+def load_job_raw(job_id: str) -> IndexJobRow | None:
+    with database() as db:
+        return db.get(IndexJobRow, job_id)
+
+
+def mark_job_running(job_id: str) -> IndexJobRow | None:
+    ts = _now_iso()
+    with database(write=True) as db:
+        job = db.scalar(lock_for_update(select(IndexJobRow).where(IndexJobRow.job_id == job_id)))
+        if not job or job.state != "queued":
+            return None
+        job.state = "running"
+        job.updated_at = ts
+        db.flush()
+        return job
+
+
+def complete_ingest_job(job_id: str, fragments: list[DocumentFragment]) -> IndexJob:
+    ts = _now_iso()
+    with database(write=True) as db:
+        job = db.get(IndexJobRow, job_id)
+        if not job:
+            raise Failure(404)
+        doc = db.get(Version, job.version_id)
+        if not doc:
+            raise Failure(404)
+        db.execute(delete(Fragment).where(Fragment.version_id == doc.version_id))
+        for count, fragment in enumerate(fragments, 1):
+            loc = fragment.location
+            db.add(
+                Fragment(
+                    **fragment.model_dump(),
+                    evidence_id=f"{doc.version_id}-{count}",
+                    version_id=doc.version_id,
+                    chapter=loc.chapter,
+                    table_no=loc.table_no,
+                    row_no=loc.row_no,
+                )
+            )
+        doc.state = "draft"
+        doc.revision += 1
+        doc.updated_at = ts
+        job.state = "succeeded"
+        job.updated_at = ts
+        db.flush()
+        return _to_job(job)
+
+
+def fail_job(
+    job_id: str,
+    code: str,
+    message: str,
+    *,
+    is_retryable: bool = False,
+    mark_version_failed: bool = False,
+) -> IndexJob | None:
+    ts = _now_iso()
+    with database(write=True) as db:
+        job = db.get(IndexJobRow, job_id)
+        if not job:
+            return None
+        err = ErrorResponse(
+            request_id=job.request_id,
+            code=code,
+            message=message[:500],
+            is_retryable=is_retryable,
+        )
+        job.state = "failed"
+        job.error = err.model_dump()
+        job.updated_at = ts
+        if mark_version_failed:
+            doc = db.get(Version, job.version_id)
+            if doc and doc.state == "processing":
+                doc.state = "failed"
+                doc.revision += 1
+                doc.updated_at = ts
+        db.flush()
+        return _to_job(job)
+
+
+def recover_interrupted_jobs() -> int:
+    ts = _now_iso()
+    recovered = 0
+    with database(write=True) as db:
+        rows = list(
+            db.scalars(select(IndexJobRow).where(IndexJobRow.state.in_(["queued", "running"])))
+        )
+        for job in rows:
+            job.state = "failed"
+            job.error = ErrorResponse(
+                request_id=job.request_id,
+                code="unavailable",
+                message="服务重启导致后台任务中断，请重新发起",
+                is_retryable=True,
+            ).model_dump()
+            job.updated_at = ts
+            if job.kind == "ingest":
+                doc = db.get(Version, job.version_id)
+                if doc and doc.state == "processing":
+                    doc.state = "failed"
+                    doc.revision += 1
+                    doc.updated_at = ts
+            recovered += 1
+        db.flush()
+    return recovered
+
+
+def _sync_effective_columns(doc: Version, eff: DocumentPolicy) -> None:
+    doc.effective_policy = eff.model_dump()
+    doc.readers = list(eff.reader_group_ids)
+    doc.can_embed_externally = eff.can_embed_externally
+    doc.can_generate_externally = eff.can_generate_externally
+
+
+def replace_policy(
+    context: RequestContext, version_id: str, revision: int, policy: DocumentPolicy
+) -> DocumentVersionResponse:
+    ts = _now_iso()
+    dedup_readers = list(dict.fromkeys(policy.reader_group_ids))
+    normalized = DocumentPolicy(
+        reader_group_ids=dedup_readers,
+        can_embed_externally=policy.can_embed_externally,
+        can_generate_externally=policy.can_generate_externally,
+    )
+    with database(write=True) as db:
+        doc = db.scalar(lock_for_update(select(Version).where(Version.version_id == version_id)))
+        if not doc:
+            raise Failure(404)
+        _require_managed_kb(db, context, doc.kb_id)
+        if doc.state not in ("draft", "published"):
+            raise Failure(409, "当前版本状态不允许修改策略")
+        if doc.revision != revision:
+            raise Failure(409, "版本已变更，请刷新修订号后重试")
+        doc.policy = normalized.model_dump()
+        if doc.state == "published":
+            cur_eff = resolve_effective_policy(doc)
+            allowed_set = set(normalized.reader_group_ids)
+            tightened = DocumentPolicy(
+                reader_group_ids=[g for g in cur_eff.reader_group_ids if g in allowed_set],
+                can_embed_externally=cur_eff.can_embed_externally
+                and normalized.can_embed_externally,
+                can_generate_externally=cur_eff.can_generate_externally
+                and normalized.can_generate_externally,
+            )
+            _sync_effective_columns(doc, tightened)
+        else:
+            _sync_effective_columns(doc, DocumentPolicy())
+        doc.revision += 1
+        doc.updated_at = ts
+        db.flush()
+        return _to_version_response(doc)
+
+
+def create_publish_job(
+    context: RequestContext, version_id: str, revision: int, idempotency_key: str
+) -> tuple[IndexJob, bool]:
+    ts = _now_iso()
+    expires = (datetime.now(UTC) + timedelta(hours=24)).isoformat().replace("+00:00", "Z")
+    req_hash = sha256(f"{version_id}|{revision}".encode()).hexdigest()
+    with database(write=True) as db:
+        doc = db.scalar(lock_for_update(select(Version).where(Version.version_id == version_id)))
+        if not doc:
+            raise Failure(404)
+        _require_managed_kb(db, context, doc.kb_id)
+        idem = db.scalar(
+            lock_for_update(
+                select(AdminIdempotency).where(
+                    AdminIdempotency.user_id == context.user.user_id,
+                    AdminIdempotency.operation == "publish",
+                    AdminIdempotency.target_id == version_id,
+                    AdminIdempotency.idempotency_key == idempotency_key,
+                )
+            )
+        )
+        if idem and idem.expires_at > ts:
+            if idem.request_hash != req_hash:
+                raise Failure(409, "幂等键已用于不同的发布请求")
+            existing_job = db.get(IndexJobRow, idem.job_id)
+            if existing_job:
+                return _to_job(existing_job), False
+        elif idem:
+            db.delete(idem)
+
+        if doc.state not in ("draft", "published"):
+            raise Failure(409, "当前版本状态不允许发布")
+        if doc.revision != revision:
+            raise Failure(409, "版本已变更，请刷新修订号后重试")
+
+        prev_pub = db.scalar(
+            select(Version).where(
+                Version.document_id == doc.document_id,
+                Version.state == "published",
+            )
+        )
+        job_id = new_id()
+        job = IndexJobRow(
+            job_id=job_id,
+            request_id=context.request_id,
+            kb_id=doc.kb_id,
+            version_id=doc.version_id,
+            kind="publish",
+            state="queued",
+            actor_user_id=context.user.user_id,
+            expected_revision=revision,
+            previous_version_id=prev_pub.version_id if prev_pub else None,
+            previous_revision=prev_pub.revision if prev_pub else None,
+            created_at=ts,
+            updated_at=ts,
+        )
+        db.add(job)
+        db.add(
+            AdminIdempotency(
+                user_id=context.user.user_id,
+                operation="publish",
+                target_id=version_id,
+                idempotency_key=idempotency_key,
+                request_hash=req_hash,
+                job_id=job_id,
+                expires_at=expires,
+            )
+        )
+        db.flush()
+        return _to_job(job), True
+
+
+def load_version_for_embedding(
+    version_id: str,
+) -> tuple[DocumentVersion, DocumentPolicy, list[Evidence]] | None:
+    with database() as db:
+        doc = db.get(Version, version_id)
+        if not doc:
+            return None
+        rows = [
+            Evidence.model_validate(f)
+            for f in db.scalars(select(Fragment).where(Fragment.version_id == version_id))
+        ]
+        return DocumentVersion.model_validate(doc), resolve_draft_policy(doc), rows
+
+
+def activate_version(job_id: str) -> tuple[IndexJob, str | None]:
+    """Atomically switch published version while verifying both candidate and previous revisions."""
+    ts = _now_iso()
+    conflict_msg: str | None = None
+    retired_id: str | None = None
+    with database(write=True) as db:
+        job = db.scalar(lock_for_update(select(IndexJobRow).where(IndexJobRow.job_id == job_id)))
+        if not job:
+            raise Failure(404)
+        doc = db.scalar(
+            lock_for_update(select(Version).where(Version.version_id == job.version_id))
+        )
+        if (
+            not doc
+            or doc.state not in ("draft", "published")
+            or doc.revision != job.expected_revision
+        ):
+            conflict_msg = "候选版本在发布期间已发生变更，发布已中止"
+        else:
+            current_pubs = list(
+                db.scalars(
+                    lock_for_update(
+                        select(Version).where(
+                            Version.document_id == doc.document_id,
+                            Version.state == "published",
+                        )
+                    )
+                )
+            )
+            if job.previous_version_id is None:
+                if current_pubs:
+                    conflict_msg = "逻辑文档已存在新发布的生效版本，发布已中止"
+            else:
+                if (
+                    len(current_pubs) != 1
+                    or current_pubs[0].version_id != job.previous_version_id
+                    or current_pubs[0].revision != job.previous_revision
+                ):
+                    conflict_msg = "原生效版本已发生变更，发布已中止"
+                elif current_pubs[0].version_id != doc.version_id:
+                    old_doc = current_pubs[0]
+                    old_doc.state = "retired"
+                    old_doc.is_published = False
+                    _sync_effective_columns(old_doc, DocumentPolicy())
+                    old_doc.revision += 1
+                    old_doc.updated_at = ts
+                    retired_id = old_doc.version_id
+
+        if conflict_msg is not None:
+            job.state = "failed"
+            job.error = ErrorResponse(
+                request_id=job.request_id,
+                code="conflict",
+                message=conflict_msg,
+                is_retryable=False,
+            ).model_dump()
+            job.updated_at = ts
+            db.flush()
+            return _to_job(job), None
+
+        assert doc is not None
+        draft_pol = resolve_draft_policy(doc)
+        doc.state = "published"
+        doc.is_published = True
+        _sync_effective_columns(doc, draft_pol)
+        doc.revision += 1
+        doc.updated_at = ts
+        job.state = "succeeded"
+        job.updated_at = ts
+        db.flush()
+        return _to_job(job), retired_id
+
+
+def retire_version(context: RequestContext, version_id: str, revision: int) -> None:
+    ts = _now_iso()
+    with database(write=True) as db:
+        doc = db.scalar(lock_for_update(select(Version).where(Version.version_id == version_id)))
+        if not doc:
+            raise Failure(404)
+        _require_managed_kb(db, context, doc.kb_id)
+        if doc.state == "retired":
+            raise Failure(409, "版本已撤回")
+        if doc.revision != revision:
+            raise Failure(409, "版本已变更，请刷新修订号后重试")
+        doc.state = "retired"
+        doc.is_published = False
+        _sync_effective_columns(doc, DocumentPolicy())
+        doc.revision += 1
+        doc.updated_at = ts
+        db.flush()
+
+
+def require_manage_kb(context: RequestContext, kb_id: str) -> None:
+    with database() as db:
+        _require_managed_kb(db, context, kb_id)
+
+
+def filter_readable_version_ids(
+    context: RequestContext, kb_id: str, version_ids: list[str]
+) -> list[str]:
+    if not version_ids:
+        return []
+    with database() as db:
+        docs = list(
+            db.scalars(
+                select(Version).where(Version.kb_id == kb_id, Version.version_id.in_(version_ids))
+            )
+        )
+        allowed = {doc.version_id for doc in docs if can_access(context, doc, "read")}
+        return [vid for vid in version_ids if vid in allowed]

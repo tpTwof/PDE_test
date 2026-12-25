@@ -4,12 +4,12 @@ from hashlib import sha256
 from sqlalchemy import delete, select
 
 from backend.chat.schema import ChatRequest
-from backend.core.database import database
+from backend.core.database import database, lock_for_update
 from backend.core.exceptions import Failure
 from backend.core.schema import new_id
 from backend.knowledge_base.schema import EvidenceRef
 
-from .model import DeletedKey, Link, Record, Thread
+from .model import DeletedKey, FeedbackItem, Link, Record, Thread, TurnFeedback
 from .schema import ChatGraphResult, Conversation, TurnReservation
 
 
@@ -218,3 +218,100 @@ def purge(cid: str) -> None:
         )
         db.execute(delete(Record).where(Record.conversation_id == cid))
         db.execute(delete(Thread).where(Thread.conversation_id == cid, Thread.is_deleted))
+
+
+def upsert_turn_feedback(
+    user_id: str,
+    turn_id: str,
+    rating: str,
+    comment: str | None,
+    dispatches: list[tuple[str, int, list[str], str | None, str | None]],
+) -> None:
+    """Persist user rating and upsert per-KB triage items (reopening if previously closed)."""
+    ts = now()
+    with database(write=True) as db:
+        tf = db.get(TurnFeedback, turn_id)
+        if tf:
+            tf.rating = rating
+            tf.comment = comment
+            tf.updated_at = ts
+        else:
+            db.add(
+                TurnFeedback(
+                    turn_id=turn_id,
+                    user_id=user_id,
+                    rating=rating,
+                    comment=comment,
+                    updated_at=ts,
+                )
+            )
+        for kb_id, part_no, version_ids, summary, item_comment in dispatches:
+            existing = db.scalar(
+                lock_for_update(
+                    select(FeedbackItem).where(
+                        FeedbackItem.turn_id == turn_id,
+                        FeedbackItem.kb_id == kb_id,
+                        FeedbackItem.part_no == part_no,
+                    )
+                )
+            )
+            if existing:
+                existing.version_ids = version_ids
+                existing.summary = summary
+                existing.rating = rating
+                existing.comment = item_comment
+                existing.state = "open"
+                existing.revision += 1
+                existing.updated_at = ts
+            else:
+                db.add(
+                    FeedbackItem(
+                        feedback_id=new_id(),
+                        turn_id=turn_id,
+                        kb_id=kb_id,
+                        part_no=part_no,
+                        version_ids=version_ids,
+                        summary=summary,
+                        state="open",
+                        note=None,
+                        rating=rating,
+                        comment=item_comment,
+                        revision=1,
+                        updated_at=ts,
+                    )
+                )
+        db.flush()
+
+
+def list_feedback_items(kb_id: str) -> list[FeedbackItem]:
+    with database() as db:
+        return list(
+            db.scalars(
+                select(FeedbackItem)
+                .where(FeedbackItem.kb_id == kb_id)
+                .order_by(FeedbackItem.updated_at.desc(), FeedbackItem.feedback_id.desc())
+            )
+        )
+
+
+def get_feedback_item(feedback_id: str) -> FeedbackItem | None:
+    with database() as db:
+        return db.get(FeedbackItem, feedback_id)
+
+
+def resolve_feedback_item(feedback_id: str, revision: int, state: str, note: str) -> FeedbackItem:
+    ts = now()
+    with database(write=True) as db:
+        item = db.scalar(
+            lock_for_update(select(FeedbackItem).where(FeedbackItem.feedback_id == feedback_id))
+        )
+        if not item:
+            raise Failure(404)
+        if item.revision != revision:
+            raise Failure(409, "反馈状态已变更，请刷新修订号后重试")
+        item.state = state
+        item.note = note
+        item.revision += 1
+        item.updated_at = ts
+        db.flush()
+        return item

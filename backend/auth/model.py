@@ -66,3 +66,20 @@ class Login(Base):
     digest: Mapped[str] = mapped_column(primary_key=True)
     user_id: Mapped[str] = mapped_column(index=True)
     expires: Mapped[float]
+
+
+class ExternalIdentity(Base):
+    __tablename__ = "external_identities"
+    issuer: Mapped[str] = mapped_column(primary_key=True)
+    subject: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(index=True)
+    created_at: Mapped[str]
+    updated_at: Mapped[str]
+
+
+class SsoState(Base):
+    __tablename__ = "sso_states"
+    state_hash: Mapped[str] = mapped_column(primary_key=True)
+    code_verifier: Mapped[str]
+    expires_at: Mapped[float]
+    used_at: Mapped[str | None] = mapped_column(default=None)

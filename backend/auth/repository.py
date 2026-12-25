@@ -9,11 +9,20 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
-from backend.core.database import database
+from backend.core.database import database, lock_for_update
 from backend.core.exceptions import Failure
 from backend.core.schema import new_id
 
-from .model import Account, Department, Invitation, Login, RegistrationRequest, UserRole
+from .model import (
+    Account,
+    Department,
+    ExternalIdentity,
+    Invitation,
+    Login,
+    RegistrationRequest,
+    SsoState,
+    UserRole,
+)
 from .schema import (
     AccountStatus,
     AdminUserItem,
@@ -31,6 +40,7 @@ from .schema import (
     UpdateUserRequest,
     UserResponse,
 )
+from .sso import SsoIdentity
 
 passwords = PasswordHash.recommended()
 
@@ -359,7 +369,7 @@ def authenticate_credentials(username: str, password: str) -> str:
         if account:
             if account.is_demo and not settings.demo_mode:
                 raise Failure(401)
-            if not passwords.verify(password, account.password_hash):
+            if not account.password_hash or not passwords.verify(password, account.password_hash):
                 raise Failure(401)
             if account.status != "active":
                 raise Failure(403, "账号已被停用，请联系系统管理员")
@@ -648,3 +658,115 @@ def update_user(user_id: str, revision: int, body: UpdateUserRequest) -> AdminUs
 
         db.flush()
         return _to_admin_user(db, account, dept_map)
+
+
+def get_user_by_id(user_id: str) -> UserResponse | None:
+    with database() as db:
+        account = db.get(Account, user_id)
+        if not account or account.status != "active":
+            return None
+        return _resolve_user(db, account)
+
+
+def create_sso_state(state: str, code_verifier: str, ttl_seconds: int = 600) -> None:
+    with database(write=True) as db:
+        db.add(
+            SsoState(
+                state_hash=digest(state),
+                code_verifier=code_verifier,
+                expires_at=time.time() + ttl_seconds,
+                used_at=None,
+            )
+        )
+
+
+def consume_sso_state(state: str) -> str:
+    now = time.time()
+    with database(write=True) as db:
+        row = db.scalar(
+            lock_for_update(select(SsoState).where(SsoState.state_hash == digest(state)))
+        )
+        if not row or row.used_at is not None or row.expires_at <= now:
+            raise Failure(401, "企业登录状态无效或已过期，请重新发起登录")
+        row.used_at = now_iso()
+        return row.code_verifier
+
+
+def _unique_sso_username(db: Session, preferred: str) -> str:
+    cleaned = preferred.strip().lower()[:56] or "sso_user"
+    candidate = cleaned
+    suffix = 1
+    while db.scalar(select(Account).where(Account.username == candidate)):
+        candidate = f"{cleaned[:50]}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def sync_sso_identity(identity: SsoIdentity) -> str:
+    ts = now_iso()
+    disabled_existing = False
+    user_id = ""
+    with database(write=True) as db:
+        dept_map = _department_map(db)
+        resolved_dept = identity.department_id if identity.department_id in dept_map else None
+        ext = db.get(ExternalIdentity, (identity.issuer, identity.subject))
+        if ext is not None:
+            account = db.get(Account, ext.user_id)
+            if not account:
+                raise Failure(401)
+            if not identity.is_active:
+                account.status = "disabled"
+                account.revision += 1
+                account.updated_at = ts
+                db.execute(delete(Login).where(Login.user_id == account.user_id))
+                db.flush()
+                disabled_existing = True
+            else:
+                old_dept = account.department_id
+                account.display_name = identity.display_name[:128]
+                if resolved_dept != old_dept:
+                    account.department_id = resolved_dept
+                    db.execute(
+                        delete(UserRole).where(
+                            UserRole.user_id == account.user_id,
+                            UserRole.role == "department_specialist",
+                        )
+                    )
+                account.status = "active"
+                account.revision += 1
+                account.updated_at = ts
+                ext.updated_at = ts
+                db.flush()
+                user_id = account.user_id
+        else:
+            if not identity.is_active:
+                raise Failure(403, "企业账号已停用")
+            user_id = new_id()
+            username = _unique_sso_username(db, identity.username)
+            db.add(
+                Account(
+                    user_id=user_id,
+                    username=username,
+                    display_name=identity.display_name[:128],
+                    password_hash="",
+                    department_id=resolved_dept,
+                    status="active",
+                    is_demo=False,
+                    revision=1,
+                    created_at=ts,
+                    updated_at=ts,
+                )
+            )
+            db.add(
+                ExternalIdentity(
+                    issuer=identity.issuer,
+                    subject=identity.subject,
+                    user_id=user_id,
+                    created_at=ts,
+                    updated_at=ts,
+                )
+            )
+            db.flush()
+    if disabled_existing:
+        raise Failure(403, "企业账号已停用")
+    return user_id

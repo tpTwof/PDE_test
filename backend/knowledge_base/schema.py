@@ -2,10 +2,13 @@ from typing import Literal
 
 from pydantic import Field, PositiveInt
 
-from backend.core.schema import ID, Schema
+from backend.core.schema import ID, ErrorResponse, Schema
 
 AccessPurpose = Literal["read", "embed", "generate"]
 Mode = Literal["none", "exact", "keyword", "hybrid"]
+VersionState = Literal["processing", "draft", "published", "retired", "failed"]
+JobKind = Literal["ingest", "publish"]
+JobState = Literal["queued", "running", "succeeded", "failed"]
 Degradation = Literal[
     "generation_disabled",
     "generation_failed",
@@ -13,6 +16,53 @@ Degradation = Literal[
     "embedding_failed",
     "index_unavailable",
 ]
+
+
+class KnowledgeBase(Schema):
+    kb_id: ID
+    name: ID
+    scope: str = Field(min_length=1, max_length=500)
+    owner_group_id: ID
+    reviewer_group_ids: list[ID] = Field(default_factory=list)
+
+
+class KnowledgeBasePageResponse(Schema):
+    items: list[KnowledgeBase]
+    next_cursor: str | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class DocumentPolicy(Schema):
+    reader_group_ids: list[ID] = Field(default_factory=list)
+    can_embed_externally: bool = False
+    can_generate_externally: bool = False
+
+
+class DocumentVersionResponse(Schema):
+    kb_id: ID
+    document_id: ID
+    version_id: ID
+    document_no: ID
+    version: ID
+    title: str = Field(min_length=1, max_length=300)
+    applicability: str = Field(max_length=500)
+    state: VersionState
+    revision: PositiveInt
+    policy: DocumentPolicy
+    effective_policy: DocumentPolicy
+
+
+class DocumentVersionPageResponse(Schema):
+    items: list[DocumentVersionResponse]
+    next_cursor: str | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class IndexJob(Schema):
+    job_id: ID
+    request_id: ID
+    version_id: ID
+    kind: JobKind
+    state: JobState
+    error: ErrorResponse | None = None
 
 
 class KnowledgeBaseEntry(Schema):
@@ -73,6 +123,11 @@ class DocumentVersion(DocumentInfo):
 class Evidence(DocumentFragment):
     evidence_id: ID
     version_id: ID
+
+
+class EvidencePageResponse(Schema):
+    items: list[Evidence]
+    next_cursor: str | None = Field(default=None, min_length=1, max_length=1024)
 
 
 class RetrievalHit(Schema):

@@ -109,3 +109,39 @@ class TurnCompletedEvent(Schema):
 class RetrievalTraceResponse(Schema):
     turn_id: ID
     parts: list[AnswerPartTrace] = Field(min_length=1)
+
+
+FeedbackRating = Literal["helpful", "unhelpful"]
+FeedbackState = Literal["open", "resolved", "dismissed"]
+
+
+class SubmitFeedbackRequest(Schema):
+    rating: FeedbackRating
+    comment: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+        | None
+    ) = None
+
+
+class ResolveFeedbackRequest(Schema):
+    state: Literal["resolved", "dismissed"]
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class FeedbackItemResponse(Schema):
+    feedback_id: ID
+    revision: PositiveInt
+    kb_id: ID
+    part_no: PositiveInt
+    version_ids: list[ID] = Field(default_factory=list)
+    summary: str | None = Field(default=None, min_length=1, max_length=500)
+    state: FeedbackState
+    note: str | None = Field(default=None, min_length=1, max_length=500)
+    rating: FeedbackRating
+    comment: str | None = Field(default=None, min_length=1, max_length=500)
+    updated_at: datetime
+
+
+class FeedbackItemPageResponse(Schema):
+    items: list[FeedbackItemResponse]
+    next_cursor: str | None = Field(default=None, min_length=1, max_length=1024)

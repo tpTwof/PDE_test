@@ -1,25 +1,40 @@
 import logging
+from hashlib import sha256
 from typing import Literal
 
 from backend.auth.schema import RequestContext
 from backend.chat.schema import Subquery
+from backend.core.config import settings
+from backend.core.exceptions import Failure
+from backend.core.schema import new_id
 from backend.infrastructure import vector_store
 from backend.infrastructure.embedding import get_embedding_provider
 
 from . import repository
 from .ingestion.embed import extract_section_map
+from .ingestion.jobs import enqueue_job
+from .ingestion.parsers import DOCX
 from .policy import BASES
 from .retrieval.search import KeywordRetriever, fuse_rankings, matches_title, narrow_documents
 from .schema import (
     AccessPurpose,
     Degradation,
+    DocumentPolicy,
     DocumentVersion,
+    DocumentVersionPageResponse,
+    DocumentVersionResponse,
     Evidence,
+    EvidencePageResponse,
     EvidenceRef,
+    IndexJob,
     KnowledgeBaseEntry,
+    KnowledgeBasePageResponse,
     RetrievalHit,
     RetrievalResult,
+    VersionState,
 )
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 __all__ = [
     "bases_for_document",
@@ -224,3 +239,131 @@ def retrieve_evidence(
     return RetrievalResult(
         mode="keyword", evidence=selected, refs=refs, hits=keyword_hits, degraded=degraded
     )
+
+
+def initialize_knowledge_bases() -> None:
+    repository.seed_knowledge_bases()
+
+
+def recover_jobs() -> int:
+    return repository.recover_interrupted_jobs()
+
+
+def list_knowledge_bases(
+    context: RequestContext, limit: int, cursor: str | None
+) -> KnowledgeBasePageResponse:
+    return repository.list_managed_kbs(context, limit, cursor)
+
+
+def list_kb_versions(
+    context: RequestContext,
+    kb_id: str,
+    limit: int,
+    cursor: str | None,
+    document_no: str | None,
+    state: VersionState | None,
+) -> DocumentVersionPageResponse:
+    return repository.list_kb_versions(context, kb_id, limit, cursor, document_no, state)
+
+
+def get_version(context: RequestContext, version_id: str) -> DocumentVersionResponse:
+    return repository.get_version_for_admin(context, version_id)
+
+
+def list_version_evidence(
+    context: RequestContext, version_id: str, limit: int, cursor: str | None
+) -> EvidencePageResponse:
+    return repository.list_version_evidence(context, version_id, limit, cursor)
+
+
+def get_job(context: RequestContext, job_id: str) -> IndexJob:
+    return repository.get_job_for_admin(context, job_id)
+
+
+def ingest_document(
+    context: RequestContext,
+    kb_id: str,
+    *,
+    filename: str,
+    content_type: str,
+    content: bytes,
+    document_no: str,
+    version: str,
+    title: str,
+    applicability: str,
+    idempotency_key: str,
+) -> IndexJob:
+    doc_no = document_no.strip()
+    ver = version.strip()
+    doc_title = title.strip()
+    app_text = applicability.strip()
+    if (
+        not (1 <= len(doc_no) <= 128)
+        or not (1 <= len(ver) <= 128)
+        or not (1 <= len(doc_title) <= 300)
+        or not (1 <= len(app_text) <= 500)
+    ):
+        raise Failure(422, "文档元数据字段不能为空或超出长度限制")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise Failure(413, "上传文件超过 10 MiB 限制")
+    is_docx_name = filename.lower().endswith(".docx")
+    is_docx_mime = content_type.split(";")[0].strip().lower() == DOCX
+    if not content or not content.startswith(b"PK") or not (is_docx_name or is_docx_mime):
+        raise Failure(415, "仅支持上传 DOCX 文档")
+
+    uploads_dir = settings.data_dir / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    staged = uploads_dir / f"{new_id()}.docx"
+    staged.write_bytes(content)
+    checksum = sha256(content).hexdigest()
+    try:
+        job, is_new = repository.create_ingest_version_and_job(
+            context,
+            kb_id,
+            document_no=doc_no,
+            version=ver,
+            title=doc_title,
+            applicability=app_text,
+            checksum=checksum,
+            file_path=str(staged),
+            idempotency_key=idempotency_key,
+        )
+    except Exception:
+        staged.unlink(missing_ok=True)
+        raise
+
+    if is_new:
+        enqueue_job(job.job_id)
+    else:
+        staged.unlink(missing_ok=True)
+    return job
+
+
+def replace_policy(
+    context: RequestContext, version_id: str, revision: int, policy: DocumentPolicy
+) -> DocumentVersionResponse:
+    return repository.replace_policy(context, version_id, revision, policy)
+
+
+def publish_version(
+    context: RequestContext, version_id: str, revision: int, idempotency_key: str
+) -> IndexJob:
+    job, is_new = repository.create_publish_job(context, version_id, revision, idempotency_key)
+    if is_new:
+        enqueue_job(job.job_id)
+    return job
+
+
+def retire_version(context: RequestContext, version_id: str, revision: int) -> None:
+    repository.retire_version(context, version_id, revision)
+    vector_store.delete_version(version_id)
+
+
+def require_manage_kb(context: RequestContext, kb_id: str) -> None:
+    repository.require_manage_kb(context, kb_id)
+
+
+def filter_readable_version_ids(
+    context: RequestContext, kb_id: str, version_ids: list[str]
+) -> list[str]:
+    return repository.filter_readable_version_ids(context, kb_id, version_ids)

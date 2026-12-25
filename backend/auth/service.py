@@ -1,5 +1,6 @@
 from secrets import token_urlsafe
 
+from backend.core.config import settings
 from backend.core.exceptions import Failure
 
 from . import repository
@@ -20,6 +21,7 @@ from .schema import (
     UpdateUserRequest,
     UserResponse,
 )
+from .sso import get_sso_provider, pkce_challenge
 
 
 def initialize_accounts() -> None:
@@ -33,10 +35,36 @@ def authenticate_session(sid: str) -> UserResponse:
 
 
 def login(body: LoginRequest) -> tuple[str, UserResponse]:
+    if not settings.allow_password_login:
+        raise Failure(403, "当前环境已关闭密码登录，请使用企业单点登录")
     user_id = repository.authenticate_credentials(body.username, body.password.get_secret_value())
     sid = token_urlsafe(32)
     repository.store_login(user_id, sid)
     return sid, authenticate_session(sid)
+
+
+def start_sso_login() -> str:
+    if not settings.sso_enabled:
+        raise Failure(403, "当前环境未启用企业单点登录")
+    state = token_urlsafe(32)
+    verifier = token_urlsafe(48)
+    repository.create_sso_state(state, verifier)
+    return get_sso_provider().build_authorize_url(state, pkce_challenge(verifier))
+
+
+def exchange_sso_code(code: str, state: str) -> tuple[str, UserResponse]:
+    if not settings.sso_enabled:
+        raise Failure(403, "当前环境未启用企业单点登录")
+    verifier = repository.consume_sso_state(state)
+    identity = get_sso_provider().exchange_code(code, verifier)
+    user_id = repository.sync_sso_identity(identity)
+    sid = token_urlsafe(32)
+    repository.store_login(user_id, sid)
+    return sid, authenticate_session(sid)
+
+
+def load_user(user_id: str) -> UserResponse | None:
+    return repository.get_user_by_id(user_id)
 
 
 def recheck(context: RequestContext) -> None:
@@ -53,6 +81,8 @@ def list_open_departments() -> DepartmentListResponse:
 
 
 def register(body: RegisterRequest) -> tuple[str | None, RegisterResponse]:
+    if not settings.allow_password_login:
+        raise Failure(403, "当前环境已关闭独立注册，请使用企业单点登录")
     if body.invitation_code:
         sid, user = repository.register_with_invitation(
             username=body.username,

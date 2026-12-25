@@ -222,6 +222,19 @@ export default function Login({
               {busy ? "正在登录…" : "登录"}
               <ArrowRight />
             </button>
+            <a
+              href="/api/v1/auth/sso"
+              style={{
+                display: "block",
+                textAlign: "center",
+                marginTop: 12,
+                fontSize: 13,
+                color: "var(--accent, #0d5148)",
+                textDecoration: "none",
+              }}
+            >
+              使用企业单点登录（SSO）
+            </a>
           </form>
         ) : (
           <form onSubmit={submitRegister}>

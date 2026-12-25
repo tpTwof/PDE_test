@@ -121,6 +121,20 @@ def upsert_version(
     return len(rows)
 
 
+def delete_version(version_id: str) -> None:
+    path = _db_path()
+    if path.exists():
+        with _connect() as conn:
+            conn.execute("DELETE FROM vector_entries WHERE version_id = ?", (version_id,))
+            conn.execute("DELETE FROM vector_versions WHERE version_id = ?", (version_id,))
+            conn.commit()
+    db_key = str(path.resolve())
+    with _cache_lock:
+        for key in list(_version_cache):
+            if key[0] == db_key and key[1] == version_id:
+                del _version_cache[key]
+
+
 def _load_version(
     conn: sqlite3.Connection, db_key: str, version_id: str, model_name: str
 ) -> tuple[list[list[str]], np.ndarray]:

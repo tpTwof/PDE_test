@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Index
+from sqlalchemy import JSON, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.database import Base
@@ -43,3 +43,29 @@ class DeletedKey(Base):
     user_id: Mapped[str] = mapped_column(primary_key=True)
     key: Mapped[str] = mapped_column(primary_key=True)
     expires: Mapped[str]
+
+
+class TurnFeedback(Base):
+    __tablename__ = "turn_feedbacks"
+    turn_id: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(index=True)
+    rating: Mapped[str]
+    comment: Mapped[str | None] = mapped_column(default=None)
+    updated_at: Mapped[str]
+
+
+class FeedbackItem(Base):
+    __tablename__ = "feedback_items"
+    feedback_id: Mapped[str] = mapped_column(primary_key=True)
+    turn_id: Mapped[str] = mapped_column(index=True)
+    kb_id: Mapped[str] = mapped_column(index=True)
+    part_no: Mapped[int]
+    version_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    summary: Mapped[str | None] = mapped_column(default=None)
+    state: Mapped[str] = mapped_column(default="open")
+    note: Mapped[str | None] = mapped_column(default=None)
+    rating: Mapped[str]
+    comment: Mapped[str | None] = mapped_column(default=None)
+    revision: Mapped[int] = mapped_column(default=1)
+    updated_at: Mapped[str]
+    __table_args__ = (UniqueConstraint("turn_id", "kb_id", "part_no", name="uq_feedback_dispatch"),)

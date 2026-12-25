@@ -17,7 +17,11 @@ from .schema import (
     CitationPreview,
     Conversation,
     ConversationPageResponse,
+    FeedbackItemPageResponse,
+    FeedbackItemResponse,
+    ResolveFeedbackRequest,
     RetrievalTraceResponse,
+    SubmitFeedbackRequest,
     Turn,
     TurnPageResponse,
     TurnReservation,
@@ -209,3 +213,70 @@ class Conversations:
             authorize(context, cid)
             thread = repo.mark_deleted(context.user.user_id, cid)
         await self.purge(thread)
+
+    async def submit_feedback(
+        self, context: RequestContext, turn_id: str, body: SubmitFeedbackRequest
+    ) -> None:
+        turn = await self.get_turn(context, turn_id)
+        per_part_kbs: list[tuple[int, str, list[str], str]] = []
+        distinct_kbs: set[str] = set()
+        for part in turn.parts:
+            by_kb: dict[str, list[str]] = {}
+            for cit in part.citations:
+                by_kb.setdefault(cit.kb_id, [])
+                if cit.version_id not in by_kb[cit.kb_id]:
+                    by_kb[cit.kb_id].append(cit.version_id)
+            for kb_id, vids in by_kb.items():
+                distinct_kbs.add(kb_id)
+                per_part_kbs.append((part.part_no, kb_id, vids, part.text))
+
+        is_single_kb = len(distinct_kbs) == 1
+        dispatches: list[tuple[str, int, list[str], str | None, str | None]] = []
+        for part_no, kb_id, vids, text in per_part_kbs:
+            summary = text.strip()[:200] or None
+            item_comment = body.comment if is_single_kb else None
+            dispatches.append((kb_id, part_no, vids, summary, item_comment))
+
+        repo.upsert_turn_feedback(
+            context.user.user_id, turn_id, body.rating, body.comment, dispatches
+        )
+
+
+def _to_feedback_response(context: RequestContext, item: repo.FeedbackItem) -> FeedbackItemResponse:
+    readable_vids = knowledge.filter_readable_version_ids(
+        context, item.kb_id, list(item.version_ids or [])
+    )
+    return FeedbackItemResponse(
+        feedback_id=item.feedback_id,
+        revision=item.revision,
+        kb_id=item.kb_id,
+        part_no=item.part_no,
+        version_ids=readable_vids,
+        summary=item.summary,
+        state=item.state,
+        note=item.note,
+        rating=item.rating,
+        comment=item.comment,
+        updated_at=item.updated_at,
+    )
+
+
+def list_feedback(
+    context: RequestContext, kb_id: str, limit: int, cursor: str | None
+) -> FeedbackItemPageResponse:
+    knowledge.require_manage_kb(context, kb_id)
+    rows = repo.list_feedback_items(kb_id)
+    items = [_to_feedback_response(context, row) for row in rows]
+    page, next_cursor = paginate(items, [i.feedback_id for i in items], limit, cursor)
+    return FeedbackItemPageResponse(items=page, next_cursor=next_cursor)
+
+
+def resolve_feedback(
+    context: RequestContext, feedback_id: str, revision: int, body: ResolveFeedbackRequest
+) -> FeedbackItemResponse:
+    existing = repo.get_feedback_item(feedback_id)
+    if not existing:
+        raise Failure(404)
+    knowledge.require_manage_kb(context, existing.kb_id)
+    updated = repo.resolve_feedback_item(feedback_id, revision, body.state, body.note)
+    return _to_feedback_response(context, updated)

@@ -5,12 +5,15 @@ import {
   BookOpen,
   Clock3,
   Ellipsis,
+  FolderKanban,
   LogOut,
   MessageSquare,
   PanelLeft,
   Shield,
   Square,
   SquarePen,
+  ThumbsDown,
+  ThumbsUp,
   Wallet,
   Pencil,
   Trash2,
@@ -20,6 +23,7 @@ import * as api from "../../api/client";
 import { Mark, Brand } from "../../components/Mark";
 import { Dialog } from "../../components/Dialog";
 import AdminPanel, { formatRoles } from "../auth/AdminPanel";
+import KnowledgePanel from "../knowledge/KnowledgePanel";
 import { Answer } from "./Answer";
 import { useChat } from "./useChat";
 type T = api.Types;
@@ -39,11 +43,36 @@ export default function Chat({
   const [edit, setEdit] = useState<T["Conversation"]>(),
     [remove, setRemove] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [kbOpen, setKbOpen] = useState(false);
   const [trace, setTrace] = useState<T["RetrievalTraceResponse"]>();
   const [traceError, setTraceError] = useState("");
+  const [feedbackDraft, setFeedbackDraft] = useState<{
+    turnId: string;
+    rating: T["SubmitFeedbackRequest"]["rating"];
+  }>();
+  const [ratedTurns, setRatedTurns] = useState<Record<string, "helpful" | "unhelpful">>({});
   const [saving, setSaving] = useState(false);
   const canManageUsers = user.permissions.includes("manage_users");
+  const canMaintain = user.permissions.includes("maintain");
   const canTrace = user.permissions.includes("trace");
+
+  async function sendFeedback(
+    turnId: string,
+    rating: T["SubmitFeedbackRequest"]["rating"],
+    comment?: string,
+  ) {
+    setSaving(true);
+    try {
+      const trimmed = comment?.trim();
+      await api.submitFeedback(turnId, trimmed ? { rating, comment: trimmed } : { rating });
+      setRatedTurns((prev) => ({ ...prev, [turnId]: rating }));
+      setFeedbackDraft(undefined);
+    } catch (e) {
+      chat.fail(e);
+    } finally {
+      setSaving(false);
+    }
+  }
   async function openTrace(turnId: string) {
     setTraceError("");
     try {
@@ -204,6 +233,16 @@ export default function Chat({
                 <small title={roleSummary}>{roleSummary}</small>
               </div>
               <div className="footerActions">
+                {canMaintain && (
+                  <button
+                    aria-label="知识治理与反馈"
+                    title="知识治理与反馈"
+                    disabled={busy}
+                    onClick={() => setKbOpen(true)}
+                  >
+                    <FolderKanban size={17} />
+                  </button>
+                )}
                 {canManageUsers && (
                   <button
                     aria-label="成员管理"
@@ -280,8 +319,26 @@ export default function Chat({
                         active={i === turns.length - 1 && !busy}
                       />
                     ))}
-                    {canTrace && (
-                      <div className="traceBar">
+                    <div className="traceBar" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="traceBtn"
+                        aria-label="有帮助"
+                        onClick={() => setFeedbackDraft({ turnId: t.turn_id, rating: "helpful" })}
+                      >
+                        <ThumbsUp size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                        {ratedTurns[t.turn_id] === "helpful" ? "已评有帮助" : "有帮助"}
+                      </button>
+                      <button
+                        type="button"
+                        className="traceBtn"
+                        aria-label="无帮助"
+                        onClick={() => setFeedbackDraft({ turnId: t.turn_id, rating: "unhelpful" })}
+                      >
+                        <ThumbsDown size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                        {ratedTurns[t.turn_id] === "unhelpful" ? "已评无帮助" : "无帮助"}
+                      </button>
+                      {canTrace && (
                         <button
                           type="button"
                           className="traceBtn"
@@ -289,8 +346,8 @@ export default function Chat({
                         >
                           查看检索诊断
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </article>
                 ))}
                 {pending && (
@@ -395,6 +452,39 @@ export default function Chat({
           onClose={() => setAdminOpen(false)}
           onSelfUpdated={onRefreshUser}
         />
+      )}
+      {kbOpen && canMaintain && <KnowledgePanel onClose={() => setKbOpen(false)} />}
+      {feedbackDraft && (
+        <Dialog
+          title={feedbackDraft.rating === "helpful" ? "评价：有帮助" : "评价：无帮助"}
+          close={() => setFeedbackDraft(undefined)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const comment = String(new FormData(e.currentTarget).get("comment") ?? "");
+              void sendFeedback(feedbackDraft.turnId, feedbackDraft.rating, comment);
+            }}
+          >
+            <label htmlFor="fb-comment">补充说明（可选，最多 500 字）</label>
+            <textarea
+              id="fb-comment"
+              name="comment"
+              rows={3}
+              maxLength={500}
+              placeholder="例如：引用条款疑似过期、回答不够清晰…"
+              style={{ width: "100%", marginTop: 6 }}
+            />
+            <div className="actions" style={{ marginTop: 10 }}>
+              <button type="button" onClick={() => setFeedbackDraft(undefined)}>
+                取消
+              </button>
+              <button className="primary" disabled={saving}>
+                提交评价
+              </button>
+            </div>
+          </form>
+        </Dialog>
       )}
       {trace && (
         <Dialog title="检索诊断" close={() => setTrace(undefined)}>

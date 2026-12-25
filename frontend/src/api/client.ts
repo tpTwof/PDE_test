@@ -100,3 +100,129 @@ export const renameConversation = (conversation_id: string, title: string) =>
       body: { title },
     }),
   );
+
+export const submitFeedback = (
+  turn_id: string,
+  body: Types["SubmitFeedbackRequest"],
+) =>
+  read(
+    api.PUT("/turns/{turn_id}/feedback", {
+      params: { path: { turn_id } },
+      body,
+    }),
+  );
+
+export const listKnowledgeBases = (cursor?: string) =>
+  read(
+    api.GET("/admin/knowledge-bases", {
+      params: { query: { cursor, limit: 50 } },
+    }),
+  );
+
+export const listDocumentVersions = (
+  kb_id: string,
+  query?: {
+    cursor?: string;
+    document_no?: string;
+    state?: Types["DocumentVersion"]["state"];
+  },
+) =>
+  read(
+    api.GET("/admin/knowledge-bases/{kb_id}/versions", {
+      params: { path: { kb_id }, query: { ...query, limit: 50 } },
+    }),
+  );
+
+export async function uploadDocumentVersion(
+  kb_id: string,
+  formData: FormData,
+  idempotencyKey: string,
+): Promise<Types["IndexJob"]> {
+  const response = await fetch(
+    `/api/v1/admin/knowledge-bases/${encodeURIComponent(kb_id)}/versions`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: formData,
+    },
+  );
+  if (!response.ok) {
+    let err: Types["ErrorResponse"] | undefined;
+    try {
+      err = (await response.json()) as Types["ErrorResponse"];
+    } catch {
+      err = undefined;
+    }
+    check(response, err);
+  }
+  return (await response.json()) as Types["IndexJob"];
+}
+
+export const getDocumentVersion = (version_id: string) =>
+  read(
+    api.GET("/admin/versions/{version_id}", {
+      params: { path: { version_id } },
+    }),
+  );
+
+export const listVersionEvidence = (version_id: string, cursor?: string) =>
+  read(
+    api.GET("/admin/versions/{version_id}/evidence", {
+      params: { path: { version_id }, query: { cursor, limit: 50 } },
+    }),
+  );
+
+export const replaceDocumentPolicy = (
+  version_id: string,
+  revision: number,
+  body: Types["DocumentPolicy"],
+) =>
+  read(
+    api.PUT("/admin/versions/{version_id}/policy", {
+      params: { path: { version_id }, header: { "X-Revision": revision } },
+      body,
+    }),
+  );
+
+export const publishDocumentVersion = (
+  version_id: string,
+  revision: number,
+  idempotencyKey: string,
+) =>
+  read(
+    api.POST("/admin/versions/{version_id}/publications", {
+      params: {
+        path: { version_id },
+        header: { "X-Revision": revision, "Idempotency-Key": idempotencyKey },
+      },
+    }),
+  );
+
+export const retireDocumentVersion = (version_id: string, revision: number) =>
+  read(
+    api.DELETE("/admin/versions/{version_id}", {
+      params: { path: { version_id }, header: { "X-Revision": revision } },
+    }),
+  );
+
+export const getIndexJob = (job_id: string) =>
+  read(api.GET("/admin/jobs/{job_id}", { params: { path: { job_id } } }));
+
+export const listFeedback = (kb_id: string, cursor?: string) =>
+  read(
+    api.GET("/admin/feedback", {
+      params: { query: { kb_id, cursor, limit: 50 } },
+    }),
+  );
+
+export const resolveFeedback = (
+  feedback_id: string,
+  revision: number,
+  body: Types["ResolveFeedbackRequest"],
+) =>
+  read(
+    api.PATCH("/admin/feedback/{feedback_id}", {
+      params: { path: { feedback_id }, header: { "X-Revision": revision } },
+      body,
+    }),
+  );

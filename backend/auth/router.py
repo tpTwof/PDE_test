@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import RedirectResponse
 
 from backend.core.config import settings
 from backend.core.exceptions import Failure
@@ -55,10 +56,32 @@ def require_trace(context: Annotated[RequestContext, Depends(current)]) -> Reque
     return context
 
 
+def require_maintain(context: Annotated[RequestContext, Depends(current)]) -> RequestContext:
+    if "maintain" not in context.user.permissions:
+        raise Failure(403)
+    return context
+
+
 def _set_sid_cookie(response: Response, sid: str) -> None:
     response.set_cookie(
         "sid", sid, httponly=True, secure=settings.cookie_secure, samesite="lax", max_age=43200
     )
+
+
+@router.get("/auth/sso", status_code=302, operation_id="startSso")
+def start_sso() -> RedirectResponse:
+    return RedirectResponse(url=service.start_sso_login(), status_code=302)
+
+
+@router.get("/auth/sso/callback", status_code=302, operation_id="ssoCallback")
+def sso_callback(
+    code: Annotated[str, Query(min_length=1, max_length=1024)],
+    state: Annotated[str, Query(min_length=1, max_length=1024)],
+) -> RedirectResponse:
+    sid, _ = service.exchange_sso_code(code, state)
+    response = RedirectResponse(url="/", status_code=302)
+    _set_sid_cookie(response, sid)
+    return response
 
 
 @router.post(
