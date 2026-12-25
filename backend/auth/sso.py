@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+from secrets import token_urlsafe
 from typing import Protocol
 from urllib.parse import urlencode
 
@@ -113,12 +114,14 @@ class OidcSsoProvider:
         )
 
 
+MOCK_AUTHORIZE_PATH = "/api/v1/auth/sso/mock/authorize"
+
 _mock_codes: dict[str, SsoIdentity] = {}
 
 
 class MockSsoProvider:
     def build_authorize_url(self, state: str, code_challenge: str) -> str:
-        base = settings.sso_authorize_url or "https://idp.example.local/authorize"
+        base = settings.sso_authorize_url or MOCK_AUTHORIZE_PATH
         params = urlencode(
             {
                 "response_type": "code",
@@ -129,7 +132,8 @@ class MockSsoProvider:
                 "code_challenge_method": "S256",
             }
         )
-        return f"{base}?{params}"
+        sep = "&" if "?" in base else "?"
+        return f"{base}{sep}{params}"
 
     def exchange_code(self, code: str, code_verifier: str) -> SsoIdentity:
         if not code_verifier:
@@ -138,6 +142,12 @@ class MockSsoProvider:
         if identity is None:
             raise Failure(401, "企业身份授权码无效或已过期")
         return identity
+
+
+def create_mock_code(identity: SsoIdentity) -> str:
+    code = token_urlsafe(24)
+    _mock_codes[code] = identity
+    return code
 
 
 def register_mock_code(code: str, identity: SsoIdentity) -> None:

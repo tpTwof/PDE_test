@@ -12,11 +12,13 @@ import {
 import { Brand } from "../../components/Mark";
 import {
   ApiError,
+  getAuthConfig,
   listDepartments,
   login,
   register,
   type Types,
 } from "../../api/client";
+import { consumeSsoErrorFromUrl } from "./sso";
 
 function Landscape() {
   return (
@@ -68,18 +70,46 @@ export default function Login({
   const [mode, setMode] = useState<"login" | "register">("login");
   const [regMode, setRegMode] = useState<"invite" | "apply">("invite");
   const [departments, setDepartments] = useState<Types["Department"][]>([]);
+  const [authConfig, setAuthConfig] = useState<Types["AuthConfigResponse"]>({
+    sso_enabled: false,
+    allow_password_login: true,
+  });
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    if (mode === "register" && !departments.length) {
+    const ssoMsg = consumeSsoErrorFromUrl();
+    if (ssoMsg) {
+      setError(ssoMsg);
+    }
+    let active = true;
+    getAuthConfig()
+      .then((cfg) => {
+        if (!active) return;
+        setAuthConfig(cfg);
+        if (!cfg.allow_password_login) {
+          setMode("login");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      authConfig.allow_password_login &&
+      mode === "register" &&
+      !departments.length
+    ) {
       listDepartments()
         .then((res) => setDepartments(res.items))
         .catch(() => {});
     }
-  }, [mode, departments.length]);
+  }, [authConfig.allow_password_login, mode, departments.length]);
 
   async function submitLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -160,7 +190,30 @@ export default function Login({
         <Landscape />
       </section>
       <div className="sign">
-        {mode === "login" ? (
+        {!authConfig.allow_password_login ? (
+          <div className="sso-only">
+            <Brand />
+            <h2>登录知页</h2>
+            <p>当前环境已启用企业单点登录，请通过企业统一身份门禁进入</p>
+            <div className="error" role="alert">
+              {error}
+            </div>
+            {authConfig.sso_enabled ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => window.location.assign("/api/v1/auth/sso")}
+              >
+                使用企业单点登录（SSO）
+                <ArrowRight />
+              </button>
+            ) : (
+              <div className="error" role="alert">
+                当前环境未启用任何可用登录方式，请联系系统管理员
+              </div>
+            )}
+          </div>
+        ) : mode === "login" ? (
           <form onSubmit={submitLogin}>
             <Brand />
             <div className="tabs" role="tablist">
@@ -222,19 +275,21 @@ export default function Login({
               {busy ? "正在登录…" : "登录"}
               <ArrowRight />
             </button>
-            <a
-              href="/api/v1/auth/sso"
-              style={{
-                display: "block",
-                textAlign: "center",
-                marginTop: 12,
-                fontSize: 13,
-                color: "var(--accent, #0d5148)",
-                textDecoration: "none",
-              }}
-            >
-              使用企业单点登录（SSO）
-            </a>
+            {authConfig.sso_enabled && (
+              <a
+                href="/api/v1/auth/sso"
+                style={{
+                  display: "block",
+                  textAlign: "center",
+                  marginTop: 12,
+                  fontSize: 13,
+                  color: "var(--accent, #0d5148)",
+                  textDecoration: "none",
+                }}
+              >
+                使用企业单点登录（SSO）
+              </a>
+            )}
           </form>
         ) : (
           <form onSubmit={submitRegister}>

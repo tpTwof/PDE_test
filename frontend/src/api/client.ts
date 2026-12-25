@@ -25,6 +25,7 @@ async function read<T>(
   check(response, error);
   return data!;
 }
+export const getAuthConfig = () => read(api.GET("/auth/config"));
 export const login = (body: Types["LoginRequest"]) =>
   read(api.POST("/auth/login", { body }));
 export const register = (body: Types["RegisterRequest"]) =>

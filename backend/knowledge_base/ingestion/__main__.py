@@ -42,7 +42,11 @@ def main() -> None:
     seen = set()
     with database(write=True):
         for key, name in BASES.items():
-            files = sorted((ROOT / "比赛知识库" / name).glob("*.docx"))
+            files = sorted(
+                f
+                for f in (ROOT / "比赛知识库" / name).glob("*.docx")
+                if not f.name.startswith("~$")
+            )
             if len(files) != {"hr": 22, "finance": 23}[key]:
                 raise ValueError(f"{name} 文件数不符")
             count = 0

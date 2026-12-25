@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/auth/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取认证开关配置 */
+        get: operations["getAuthConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/login": {
         parameters: {
             query?: never;
@@ -564,6 +581,10 @@ export interface components {
             message: string;
             is_retryable: boolean;
         };
+        AuthConfigResponse: {
+            sso_enabled: boolean;
+            allow_password_login: boolean;
+        };
         /** @description 仅限预置账号，P3 生产关闭 */
         LoginRequest: {
             username: string;
@@ -1058,6 +1079,26 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getAuthConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 获取认证开关配置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthConfigResponse"];
+                };
+            };
+        };
+    };
     login: {
         parameters: {
             query?: never;

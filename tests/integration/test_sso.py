@@ -24,15 +24,52 @@ def _extract_state(location: str) -> str:
     return params["state"][0]
 
 
-def test_sso_disabled_returns_403(server: TestClient) -> None:
+def _extract_sso_error(location: str) -> str:
+    parsed = urlparse(location)
+    assert parsed.path == "/"
+    params = parse_qs(parsed.query)
+    return params["sso_error"][0]
+
+
+def test_auth_config_and_sso_disabled_redirect(server: TestClient) -> None:
     server.cookies.clear()
-    orig = settings.sso_enabled
-    settings.sso_enabled = False
+    orig_sso = settings.sso_enabled
+    orig_pwd = settings.allow_password_login
+    orig_provider = settings.sso_provider
     try:
+        settings.sso_enabled = False
+        settings.allow_password_login = True
+        cfg = server.get("/api/v1/auth/config")
+        assert cfg.status_code == 200
+        assert cfg.json() == {"sso_enabled": False, "allow_password_login": True}
+
         r = server.get("/api/v1/auth/sso", follow_redirects=False)
-        assert r.status_code == 403
+        assert r.status_code == 302
+        assert _extract_sso_error(r.headers["location"]) == "not_enabled"
+
+        assert (
+            server.get(
+                "/api/v1/auth/sso/mock/authorize?state=abc", follow_redirects=False
+            ).status_code
+            == 404
+        )
+
+        settings.sso_enabled = True
+        settings.allow_password_login = False
+        settings.sso_provider = "oidc"
+        cfg2 = server.get("/api/v1/auth/config")
+        assert cfg2.status_code == 200
+        assert cfg2.json() == {"sso_enabled": True, "allow_password_login": False}
+        assert (
+            server.get(
+                "/api/v1/auth/sso/mock/authorize?state=abc", follow_redirects=False
+            ).status_code
+            == 404
+        )
     finally:
-        settings.sso_enabled = orig
+        settings.sso_enabled = orig_sso
+        settings.allow_password_login = orig_pwd
+        settings.sso_provider = orig_provider
 
 
 def test_sso_login_state_replay_transfer_and_disable_flow(server: TestClient) -> None:
@@ -83,7 +120,8 @@ def test_sso_login_state_replay_transfer_and_disable_flow(server: TestClient) ->
             f"/api/v1/auth/sso/callback?code=code-1&state={state1}",
             follow_redirects=False,
         )
-        assert r_replay.status_code == 401
+        assert r_replay.status_code == 302
+        assert _extract_sso_error(r_replay.headers["location"]) == "state_invalid"
 
         # 4. Grant hr department_specialist via system_admin, then transfer via SSO to finance
         server.cookies.clear()
@@ -147,7 +185,8 @@ def test_sso_login_state_replay_transfer_and_disable_flow(server: TestClient) ->
             f"/api/v1/auth/sso/callback?code=code-3&state={state3}",
             follow_redirects=False,
         )
-        assert r_cb3.status_code == 403
+        assert r_cb3.status_code == 302
+        assert _extract_sso_error(r_cb3.headers["location"]) == "disabled"
 
         # Previously issued sid is now invalid
         server.cookies.set("sid", old_sid)
@@ -178,4 +217,81 @@ def test_sso_login_state_replay_transfer_and_disable_flow(server: TestClient) ->
         settings.sso_enabled = orig_enabled
         settings.sso_provider = orig_provider
         settings.allow_password_login = orig_pwd
+        clear_mock_codes()
+
+
+def test_mock_idp_interactive_login_and_cancel_flow(server: TestClient) -> None:
+    orig_enabled = settings.sso_enabled
+    orig_provider = settings.sso_provider
+    orig_auth_url = settings.sso_authorize_url
+    settings.sso_enabled = True
+    settings.sso_provider = "mock"
+    settings.sso_authorize_url = ""
+    clear_mock_codes()
+    try:
+        server.cookies.clear()
+        r_start = server.get("/api/v1/auth/sso", follow_redirects=False)
+        assert r_start.status_code == 302
+        loc = r_start.headers["location"]
+        assert loc.startswith("/api/v1/auth/sso/mock/authorize?")
+        state = _extract_state(loc)
+
+        # Render interactive Mock IdP HTML page
+        r_page = server.get(loc, follow_redirects=False)
+        assert r_page.status_code == 200
+        assert "模拟企业统一身份认证" in r_page.text
+        assert 'name="state"' in r_page.text
+
+        # Submit form as active employee -> callback -> sid issued
+        r_submit = server.post(
+            "/api/v1/auth/sso/mock/authorize",
+            data={
+                "state": state,
+                "subject": "emp-mock-77",
+                "username": "mockuser",
+                "display_name": "模拟员工",
+                "department_id": "hr",
+                "is_active": "true",
+                "action": "approve",
+            },
+            headers={"Origin": "http://testserver"},
+            follow_redirects=False,
+        )
+        assert r_submit.status_code == 302
+        cb_loc = r_submit.headers["location"]
+        assert cb_loc.startswith("/api/v1/auth/sso/callback?")
+
+        r_cb = server.get(cb_loc, follow_redirects=False)
+        assert r_cb.status_code == 302
+        assert r_cb.headers["location"] == "/"
+        assert "sid" in server.cookies
+
+        me = server.get("/api/v1/auth/me")
+        assert me.status_code == 200
+        assert me.json()["display_name"] == "模拟员工"
+        assert me.json()["department_id"] == "hr"
+
+        # Cancel flow redirects to /?sso_error=cancelled
+        server.cookies.clear()
+        r_start2 = server.get("/api/v1/auth/sso", follow_redirects=False)
+        state2 = _extract_state(r_start2.headers["location"])
+        r_cancel = server.post(
+            "/api/v1/auth/sso/mock/authorize",
+            data={"state": state2, "action": "cancel"},
+            headers={"Origin": "http://testserver"},
+            follow_redirects=False,
+        )
+        assert r_cancel.status_code == 302
+        r_cancel_cb = server.get(r_cancel.headers["location"], follow_redirects=False)
+        assert r_cancel_cb.status_code == 302
+        assert _extract_sso_error(r_cancel_cb.headers["location"]) == "cancelled"
+
+        # Missing code on callback redirects to code_invalid
+        r_missing = server.get("/api/v1/auth/sso/callback", follow_redirects=False)
+        assert r_missing.status_code == 302
+        assert _extract_sso_error(r_missing.headers["location"]) == "code_invalid"
+    finally:
+        settings.sso_enabled = orig_enabled
+        settings.sso_provider = orig_provider
+        settings.sso_authorize_url = orig_auth_url
         clear_mock_codes()

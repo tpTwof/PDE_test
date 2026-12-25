@@ -7,6 +7,7 @@ from . import repository
 from .schema import (
     AdminUserItem,
     AdminUserPageResponse,
+    AuthConfigResponse,
     CreateInvitationRequest,
     DepartmentListResponse,
     InvitationCreatedResponse,
@@ -76,8 +77,19 @@ def logout(context: RequestContext) -> None:
     repository.remove_login(context.sid.get_secret_value())
 
 
+def get_auth_config() -> AuthConfigResponse:
+    return AuthConfigResponse(
+        sso_enabled=settings.sso_enabled,
+        allow_password_login=settings.allow_password_login,
+    )
+
+
 def list_open_departments() -> DepartmentListResponse:
     return repository.list_open_departments()
+
+
+def list_all_departments() -> DepartmentListResponse:
+    return repository.list_all_departments()
 
 
 def register(body: RegisterRequest) -> tuple[str | None, RegisterResponse]:

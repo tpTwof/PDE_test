@@ -16,6 +16,30 @@
     }
   ],
   "paths": {
+    "/auth/config": {
+      "get": {
+        "operationId": "getAuthConfig",
+        "summary": "获取认证开关配置",
+        "tags": [
+          "P3"
+        ],
+        "x-phase": "P3",
+        "x-access": "公开",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "获取认证开关配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/login": {
       "post": {
         "operationId": "login",
@@ -2695,6 +2719,22 @@
           "is_retryable"
         ],
         "description": "HTTP 状态与 code 见调用手册，不返回内部异常"
+      },
+      "AuthConfigResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sso_enabled": {
+            "type": "boolean"
+          },
+          "allow_password_login": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sso_enabled",
+          "allow_password_login"
+        ]
       },
       "LoginRequest": {
         "type": "object",

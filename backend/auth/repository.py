@@ -362,6 +362,18 @@ def list_open_departments() -> DepartmentListResponse:
         )
 
 
+def list_all_departments() -> DepartmentListResponse:
+    with database() as db:
+        rows = list(
+            db.scalars(
+                select(Department).order_by(Department.display_order, Department.department_id)
+            )
+        )
+        return DepartmentListResponse(
+            items=[DepartmentItem(department_id=d.department_id, name=d.name) for d in rows]
+        )
+
+
 def authenticate_credentials(username: str, password: str) -> str:
     norm = normalize_username(username)
     with database() as db:

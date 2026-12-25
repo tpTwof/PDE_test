@@ -30,6 +30,11 @@ class LoginRequest(Schema):
     password: SecretStr = Field(min_length=1, max_length=256)
 
 
+class AuthConfigResponse(Schema):
+    sso_enabled: bool
+    allow_password_login: bool
+
+
 class UserResponse(Schema):
     user_id: ID
     username: UsernameStr

@@ -74,9 +74,15 @@ def validate_request(request: Request) -> None:
             and request.url.path.startswith("/api/v1/admin/knowledge-bases/")
             and request.url.path.endswith("/versions")
         )
+        is_mock_idp_submit = (
+            request.method == "POST" and request.url.path == "/api/v1/auth/sso/mock/authorize"
+        )
         if request.headers.get("content-length", "0") != "0":
             if is_version_upload:
                 if ctype != "multipart/form-data":
+                    raise Failure(415)
+            elif is_mock_idp_submit:
+                if ctype != "application/x-www-form-urlencoded":
                     raise Failure(415)
             elif ctype != "application/json":
                 raise Failure(415)
@@ -98,7 +104,17 @@ def validate_request(request: Request) -> None:
         ) and request.url.path.endswith("/versions"):
             allowed = {"cursor", "limit", "document_no", "state"}
         elif request.url.path.endswith("/auth/sso/callback"):
-            allowed = {"code", "state"}
+            allowed = {"code", "state", "error", "error_description"}
+        elif request.url.path.endswith("/auth/sso/mock/authorize"):
+            allowed = {
+                "response_type",
+                "client_id",
+                "redirect_uri",
+                "state",
+                "code_challenge",
+                "code_challenge_method",
+                "scope",
+            }
         elif request.url.path.endswith("/admin/feedback"):
             allowed = {"cursor", "limit", "kb_id"}
         else:
