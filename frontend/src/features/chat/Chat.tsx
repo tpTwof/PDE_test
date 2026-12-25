@@ -83,6 +83,7 @@ export default function Chat({
   const [ratedTurns, setRatedTurns] = useState<Record<string, "helpful" | "unhelpful">>({});
   const [saving, setSaving] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const quickRef = useRef<HTMLDivElement>(null);
   const canManageUsers = user.permissions.includes("manage_users");
   const canMaintain = user.permissions.includes("maintain");
   const canTrace = user.permissions.includes("trace");
@@ -161,6 +162,23 @@ export default function Chat({
     media.addEventListener("change", resize);
     return () => media.removeEventListener("change", resize);
   }, []);
+  useEffect(() => {
+    if (!quickOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (quickRef.current && !quickRef.current.contains(e.target as Node)) {
+        setQuickOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setQuickOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [quickOpen]);
   async function modify(name: string) {
     if (!edit || saving) return;
     setSaving(true);
@@ -188,95 +206,43 @@ export default function Chat({
     });
   }
   const composer = (
-    <div className="composerWrap">
-      {quickOpen && (
-        <div
-          className="quickTests"
-          role="region"
-          aria-label="快捷测试问题"
-        >
-          <div className="quickTestsHead">
-            <span>快捷测试问题（点击填入输入框）</span>
-            <button
-              type="button"
-              className="quickClose"
-              aria-label="收起快捷测试问题"
-              onClick={() => setQuickOpen(false)}
-            >
-              <X size={14} />
-            </button>
-          </div>
-          <div className="quickTestsBody">
-            {QUICK_TEST_GROUPS.map((g) => (
-              <div key={g.group} className="quickGroup">
-                <small>{g.group}</small>
-                <div className="quickItems">
-                  {g.items.map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      className="quickItem"
-                      onClick={() => pickQuickPrompt(q)}
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="composer">
-        <textarea
-          rows={1}
-          ref={area}
-          maxLength={2000}
-          value={input}
-          placeholder={
-            turns.length ? "继续追问…" : "输入问题，或提供文件编号、表号…"
+    <div className="composer">
+      <textarea
+        rows={1}
+        ref={area}
+        maxLength={2000}
+        value={input}
+        placeholder={
+          turns.length ? "继续追问…" : "输入问题，或提供文件编号、表号…"
+        }
+        aria-label="输入问题"
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void ask(input);
           }
-          aria-label="输入问题"
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void ask(input);
-            }
-          }}
-        />
-        <div>
-          <div className="composerTools">
-            <small>
-              <BookOpen />
-              企业知识库
-            </small>
-            <button
-              type="button"
-              className={`quickToggle${quickOpen ? " open" : ""}`}
-              aria-expanded={quickOpen}
-              onClick={() => setQuickOpen((prev) => !prev)}
-            >
-              <FlaskConical size={14} />
-              <span>测试问题</span>
-              <ChevronDown size={14} className="quickChevron" />
-            </button>
-          </div>
-          {pending ? (
-            <button className="send" onClick={chat.stop} aria-label="停止回答">
-              <Square size={15} fill="currentColor" />
-            </button>
-          ) : (
-            <button
-              className="send"
-              disabled={loading || !input.trim()}
-              onClick={() => ask(input)}
-              aria-label="发送"
-            >
-              <ArrowUp />
-            </button>
-          )}
-        </div>
+        }}
+      />
+      <div>
+        <small>
+          <BookOpen />
+          企业知识库
+        </small>
+        {pending ? (
+          <button className="send" onClick={chat.stop} aria-label="停止回答">
+            <Square size={15} fill="currentColor" />
+          </button>
+        ) : (
+          <button
+            className="send"
+            disabled={loading || !input.trim()}
+            onClick={() => ask(input)}
+            aria-label="发送"
+          >
+            <ArrowUp />
+          </button>
+        )}
       </div>
     </div>
   );
@@ -376,12 +342,64 @@ export default function Chat({
       )}
       <section className="workspace">
         <header>
-          {!sidebar && (
-            <button onClick={() => setSidebar(true)} aria-label="展开侧栏">
-              <PanelLeft />
-            </button>
-          )}
-          <span>{title || "企业知识问答"}</span>
+          <div className="workspaceHeaderLeft">
+            {!sidebar && (
+              <button onClick={() => setSidebar(true)} aria-label="展开侧栏">
+                <PanelLeft />
+              </button>
+            )}
+            <div className="quickDock" ref={quickRef}>
+              <button
+                type="button"
+                className={`quickToggle${quickOpen ? " open" : ""}`}
+                aria-expanded={quickOpen}
+                onClick={() => setQuickOpen((prev) => !prev)}
+              >
+                <FlaskConical size={14} />
+                <span>测试问题</span>
+                <ChevronDown size={14} className="quickChevron" />
+              </button>
+              {quickOpen && (
+                <div
+                  className="quickTests"
+                  role="region"
+                  aria-label="快捷测试问题"
+                >
+                  <div className="quickTestsHead">
+                    <span>快捷测试问题（点击填入输入框）</span>
+                    <button
+                      type="button"
+                      className="quickClose"
+                      aria-label="收起快捷测试问题"
+                      onClick={() => setQuickOpen(false)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div className="quickTestsBody">
+                    {QUICK_TEST_GROUPS.map((g) => (
+                      <div key={g.group} className="quickGroup">
+                        <small>{g.group}</small>
+                        <div className="quickItems">
+                          {g.items.map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              className="quickItem"
+                              onClick={() => pickQuickPrompt(q)}
+                            >
+                              {q}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <span className="workspaceTitle">{title || "企业知识问答"}</span>
+          </div>
           <button
             aria-label="新对话"
             title="新对话"

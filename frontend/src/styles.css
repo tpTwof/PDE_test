@@ -384,17 +384,24 @@ h1 {
   font-size: 30px;
   font-weight: 600;
 }
-.composerWrap {
-  position: relative;
-}
-.composerTools {
+.workspaceHeaderLeft {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.workspaceTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quickDock {
+  position: relative;
+  flex: none;
 }
 .quickToggle {
-  height: 30px;
+  height: 32px;
   padding: 0 11px;
   gap: 5px;
   border-radius: 999px;
@@ -417,14 +424,18 @@ h1 {
   transform: rotate(180deg);
 }
 .quickTests {
-  margin-bottom: 10px;
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  width: min(440px, calc(100vw - 32px));
   background: white;
   border: 1px solid #d5e2dd;
   border-radius: 18px;
   padding: 12px 14px;
   box-shadow:
-    0 10px 28px #123c3114,
-    0 2px 6px #123c3108;
+    0 14px 36px #123c311f,
+    0 2px 8px #123c310d;
   animation: selectPop 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .quickTestsHead {
@@ -448,7 +459,7 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 220px;
+  max-height: min(320px, 55vh);
   overflow-y: auto;
   padding-right: 2px;
 }
