@@ -58,7 +58,7 @@ def list_document_versions(
     response_model=IndexJob,
     response_model_exclude_none=True,
 )
-async def upload_document_version(
+def upload_document_version(
     kb_id: str,
     context: Annotated[RequestContext, Depends(require_maintain)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
@@ -68,7 +68,7 @@ async def upload_document_version(
     title: Annotated[str, Form()],
     applicability: Annotated[str, Form()],
 ) -> IndexJob:
-    data = await file.read(service.MAX_UPLOAD_BYTES + 1)
+    data = file.file.read(service.MAX_UPLOAD_BYTES + 1)
     if len(data) > service.MAX_UPLOAD_BYTES:
         raise Failure(413, "上传文件超过 10 MiB 限制")
     return service.ingest_document(

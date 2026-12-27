@@ -12,6 +12,13 @@ export class ApiError extends Error {
 export function check(response: Response, error?: Types["ErrorResponse"]) {
   if (response.ok) return;
   if (response.status === 401) window.dispatchEvent(new Event("expired"));
+  const wait = Number(response.headers.get("Retry-After"));
+  if (response.status === 429 && Number.isSafeInteger(wait) && wait > 0) {
+    throw new ApiError(
+      429,
+      (error?.message ?? "提问次数已达上限") + "，请在 " + wait + " 秒后重试",
+    );
+  }
   throw new ApiError(response.status, error?.message ?? "连接中断，请重试");
 }
 async function read<T>(

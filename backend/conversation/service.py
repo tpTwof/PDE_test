@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import contextmanager
+from threading import Lock
 
 from anyio import to_thread
 from langchain_core.runnables import RunnableConfig
@@ -30,6 +32,29 @@ from .schema import (
     TurnReservation,
 )
 
+_active_lock = Lock()
+_active_turns: set[str] = set()
+
+
+@contextmanager
+def active_turn(item: TurnReservation | Turn):
+    """Only live SSE responses renew reservations. Replays have no lease."""
+    if not isinstance(item, TurnReservation):
+        yield
+        return
+    with _active_lock:
+        _active_turns.add(item.turn_id)
+    try:
+        yield
+    finally:
+        with _active_lock:
+            _active_turns.discard(item.turn_id)
+
+
+def active_turn_ids() -> list[str]:
+    with _active_lock:
+        return list(_active_turns)
+
 
 def config(thread_id: str, checkpoint_id: str | None = None) -> RunnableConfig:
     fields = {"thread_id": thread_id}
@@ -40,7 +65,7 @@ def config(thread_id: str, checkpoint_id: str | None = None) -> RunnableConfig:
 
 def authorize(context: RequestContext, cid: str) -> repo.Thread:
     thread = repo.owned(context.user.user_id, cid, pending=True)
-    refs = [EvidenceRef(**ref) for record in repo.records(cid) for ref in record.refs]
+    refs = repo.history_refs([cid])[cid]
     knowledge.verify_access(context, refs, "read")
     return thread
 
@@ -119,30 +144,33 @@ def list_conversations(
     context: RequestContext, limit: int, cursor: str | None
 ) -> ConversationPageResponse:
     items = []
-    offset = 0
+    uid = context.user.user_id
+    after = None
     with database():
-        while batch := repo.threads(context.user.user_id, offset, limit + 1):
-            offset += len(batch)
+        if cursor:
+            try:
+                after = authorize(context, cursor)
+                if not after.checkpoint_id:
+                    raise Failure(422)
+            except Failure as err:
+                if err.status == 404:
+                    raise Failure(422) from err
+                raise
+        size = max(limit + 1, 32)
+        while batch := repo.threads(uid, after, size):
             refs = repo.history_refs([t.conversation_id for t in batch])
+            visible = knowledge.allowed_groups(context, refs, "read")
             for thread in batch:
-                if cursor and thread.conversation_id != cursor:
+                if thread.conversation_id not in visible:
                     continue
-                try:
-                    knowledge.verify_access(context, refs[thread.conversation_id], "read")
-                except Failure as err:
-                    if err.status == 404:
-                        continue
-                    raise
-                if cursor:
-                    cursor = None
-                elif len(items) == limit:
+                if len(items) == limit:
                     return ConversationPageResponse(
                         items=items, next_cursor=items[-1].conversation_id
                     )
-                else:
-                    items.append(Conversation.model_validate(thread))
-    if cursor:
-        raise Failure(422)
+                items.append(Conversation.model_validate(thread))
+            if len(batch) < size:
+                break
+            after = batch[-1]
     return ConversationPageResponse(items=items, next_cursor=None)
 
 
@@ -235,9 +263,12 @@ class Conversations:
                 thread = authorize(context, cid)
                 if not thread.checkpoint_id:
                     raise Failure(404)
-                rows = [r for r in repo.records(cid) if r.checkpoint_id]
-                page, next_cursor = paginate(rows, [r.turn_id for r in rows], limit, cursor)
-                return thread.thread_id, page, next_cursor
+                rows = repo.page_records(cid, cursor, limit + 1)
+                return (
+                    thread.thread_id,
+                    rows[:limit],
+                    rows[limit - 1].turn_id if len(rows) > limit else None,
+                )
 
         thread_id, page, next_cursor = await asyncio.to_thread(read_page)
         entries = []

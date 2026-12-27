@@ -9,10 +9,13 @@ from fastapi.responses import StreamingResponse
 from backend.auth.router import require_ask
 from backend.auth.schema import RequestContext
 from backend.conversation.schema import TurnReservation
+from backend.conversation.service import active_turn
 from backend.core import timing
 from backend.core.config import settings
+from backend.core.exceptions import Failure
 from backend.core.schema import ID
 
+from .ratelimit import audit
 from .schema import ChatRequest
 from .service import create_turn
 
@@ -30,7 +33,12 @@ async def submit(
     timing.mark("auth_end")
     service = request.app.state.conversations
     with timing.span("reserve"):
-        item = await service.reserve_turn(context, body, idempotency_key)
+        try:
+            item = await service.reserve_turn(context, body, idempotency_key)
+        except Failure as exc:
+            if exc.status == 429:
+                audit(context.user.user_id, context.request_id, "rate_limited")
+            raise
 
     timing.update(
         turn_id=item.turn_id,
@@ -77,6 +85,11 @@ async def submit(
 
     class TurnResponse(StreamingResponse):
         async def __call__(self, scope, receive, send):
+            # Include response headers and cancellation before the first SSE event.
+            with active_turn(item):
+                await self._stream_turn(receive, send)
+
+        async def _stream_turn(self, receive, send):
             async def timed_send(message):
                 with anyio.fail_after(settings.stream_timeout):
                     await send(message)

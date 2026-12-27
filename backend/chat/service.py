@@ -20,13 +20,15 @@ from backend.conversation.schema import (
     TurnStartedEvent,
 )
 from backend.core import timing
+from backend.core.database import is_sqlite
 from backend.core.exceptions import Failure
 from backend.core.schema import ErrorResponse, Schema
 from backend.knowledge_base.retrieval.cache import token_cache
 
-from .access import conversation_id
+from .access import reservation
 from .events import TurnDeltaEvent, TurnStatusEvent, channel, progress
 from .nodes.answer import schedule_memory_summary
+from .ratelimit import audit
 from .state import ChatGraphInput
 
 
@@ -58,18 +60,20 @@ async def run_graph(
             payload["memory_summary"], payload["summarized_count"] = memory
             payload["scoped_memory"] = True
     config = conversation.config(item.thread_id, item.checkpoint_id)
-    token = conversation_id.set(item.conversation_id)
+    token = reservation.set(item)
     try:
         result = ChatGraphResult.model_validate(
             await service.graph.ainvoke(payload, config, context=context)
         )
     finally:
-        conversation_id.reset(token)
+        reservation.reset(token)
     await progress("committing", "正在确认最终结果")
     return result
 
 
 async def commit_graph(service, context, item, result) -> Turn:
+    if not is_sqlite:
+        await asyncio.to_thread(conv_repo.require_live, item)
     with timing.span("snapshot"):
         snapshot = await service.graph.aget_state(conversation.config(item.thread_id))
     state = snapshot.values
@@ -96,6 +100,8 @@ async def commit_graph(service, context, item, result) -> Turn:
             turn = await anyio.to_thread.run_sync(
                 conversation.commit_turn, context, item, result, checkpoint_id, refs
             )
+    if any(part.status == "unsupported" for part in turn.parts):
+        audit(context.user.user_id, context.request_id, "unsupported")
     schedule_memory_summary(item.conversation_id, item.thread_id, checkpoint_id, context, state)
     return turn
 
@@ -147,9 +153,17 @@ async def create_turn(
                 finally:
                     channel.reset(token)
                 try:
+                    last_check = 0.0
                     async with aclosing(_updates(task, queue)) as updates:
                         async for update in updates:
                             name = "delta" if isinstance(update, TurnDeltaEvent) else "status"
+                            if (
+                                not is_sqlite
+                                and name == "delta"
+                                and perf_counter() - last_check >= 0.5
+                            ):
+                                await asyncio.to_thread(conv_repo.require_live, item)
+                                last_check = perf_counter()
                             yield StreamEvent(event=name, data=update)
                     result = task.result()
                 finally:

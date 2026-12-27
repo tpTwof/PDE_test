@@ -3,15 +3,29 @@
 import asyncio
 import json
 import threading
+import time
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.chat import service
+from backend.conversation.service import active_turn_ids
 from backend.core.schema import new_id
 from backend.main import app, serving
 from tests.evaluation.network import serve
+
+
+def wait_for_cleanup(client, turn_id):
+    # The model stops before the shielded reservation cleanup commits.
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        status = client.get("/api/v1/turns/" + turn_id).status_code
+        assert status in (409, 404)
+        if status == 404 and turn_id not in active_turn_ids():
+            return
+        time.sleep(0.05)
+    pytest.fail("Cancelled turn still reserved or renewing")
 
 
 def test_disconnect(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,8 +59,9 @@ def test_disconnect(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None
                 assert next(lines) == "event: start"
                 start = json.loads(next(lines)[6:])
                 assert entered.wait(2)
+                assert start["turn_id"] in active_turn_ids()
             assert cancelled.wait(3)
-        assert network.get("/api/v1/turns/" + start["turn_id"]).status_code == 404
+        wait_for_cleanup(network, start["turn_id"])
         result = network.post("/api/v1/turns", json={"question": "报销指引表1申请时限"})
         assert "event: done" in result.text and "4工作日" in result.text
 
@@ -81,8 +96,6 @@ def test_persistent_saver(
 
 
 def test_disconnect_verification_then_recover_committed_turn(client, enable_mock_llm, monkeypatch):
-    import time
-
     from backend.chat.nodes import answer
 
     monkeypatch.setattr(app.router, "lifespan_context", serving)
@@ -122,12 +135,7 @@ def test_disconnect_verification_then_recover_committed_turn(client, enable_mock
                 cancelled_id = json.loads(next(lines)[6:])["turn_id"]
                 assert entered.wait(4)
             assert closed.wait(3)
-            for _ in range(40):
-                if net.get(f"{path}/{cancelled_id}").status_code == 404:
-                    break
-                time.sleep(0.05)
-            else:
-                pytest.fail("Cancelled turn still reserved")
+            wait_for_cleanup(net, cancelled_id)
         # Cut the new stream at the first formal part rather than reading done.
         with net.stream("POST", path, json=body) as response:
             lines = response.iter_lines()

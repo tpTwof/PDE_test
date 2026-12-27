@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 # Import all ORM models so Base.metadata knows every table.
 import backend.auth.model
+import backend.chat.ratelimit
 import backend.conversation.model
 import backend.knowledge_base.model  # noqa: F401
 from backend.core.config import settings
@@ -40,7 +41,9 @@ def migrate(source_url: str, target_url: str, *, truncate: bool = False) -> dict
                         f"Target table '{table.name}' already contains {existing} rows. "
                         "Use --truncate to overwrite."
                     )
-                if table.name == "memory_summaries" and not source.has_table(table.name):
+                if table.name in {"memory_summaries", "chat_quotas"} and not source.has_table(
+                    table.name
+                ):
                     counts[table.name] = 0
                     continue
                 columns = {c["name"] for c in source.get_columns(table.name)}
@@ -55,6 +58,8 @@ def migrate(source_url: str, target_url: str, *, truncate: bool = False) -> dict
                     }
                 elif table.name == "turns":
                     defaults = {"question": literal("")}
+                if table.name in {"turns", "index_jobs"}:
+                    defaults.update(owner_instance_id=literal(None), lease_expires_at=literal(None))
                 selection = [
                     defaults[col.name].label(col.name)
                     if col.name in defaults and col.name not in columns

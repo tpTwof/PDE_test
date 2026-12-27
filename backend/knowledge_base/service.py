@@ -16,8 +16,9 @@ from backend.infrastructure.embedding import get_embedding_provider
 
 from . import repository
 from .ingestion.embed import extract_section_map
-from .ingestion.jobs import enqueue_job
+from .ingestion.jobs import enqueue_job, require_accepting_jobs
 from .ingestion.parsers import DOCX
+from .ingestion.uploads import cleanup_upload
 from .policy import BASES
 from .retrieval.cache import token_cache
 from .retrieval.rerank import reranker
@@ -93,6 +94,7 @@ def verify_access(context: RequestContext, refs: list[EvidenceRef], purpose: Acc
     repository.verify_refs(context, refs, purpose)
 
 
+allowed_groups = repository.allowed_groups
 citation_metadata = repository.citation_metadata
 
 
@@ -350,6 +352,7 @@ def ingest_document(
     applicability: str,
     idempotency_key: str,
 ) -> IndexJob:
+    require_accepting_jobs()
     doc_no = document_no.strip()
     ver = version.strip()
     doc_title = title.strip()
@@ -370,13 +373,17 @@ def ingest_document(
 
     uploads_dir = settings.data_dir / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
-    staged = uploads_dir / f"{new_id()}.docx"
-    staged.write_bytes(content)
+    job_id = new_id()
+    staged = uploads_dir / f"{job_id}.docx"
     checksum = sha256(content).hexdigest()
+    stream = staged.open("xb")
     try:
+        with stream:
+            stream.write(content)
         job, is_new = repository.create_ingest_version_and_job(
             context,
             kb_id,
+            job_id=job_id,
             document_no=doc_no,
             version=ver,
             title=doc_title,
@@ -386,13 +393,13 @@ def ingest_document(
             idempotency_key=idempotency_key,
         )
     except Exception:
-        staged.unlink(missing_ok=True)
+        cleanup_upload(job_id, str(staged))
         raise
 
     if is_new:
         enqueue_job(job.job_id)
     else:
-        staged.unlink(missing_ok=True)
+        cleanup_upload(job_id, str(staged))
     return job
 
 
@@ -407,6 +414,7 @@ def replace_policy(
 def publish_version(
     context: RequestContext, version_id: str, revision: int, idempotency_key: str
 ) -> IndexJob:
+    require_accepting_jobs()
     job, is_new = repository.create_publish_job(context, version_id, revision, idempotency_key)
     if is_new:
         enqueue_job(job.job_id)

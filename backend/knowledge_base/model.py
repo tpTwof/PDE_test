@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Index, UniqueConstraint, text
+from sqlalchemy import JSON, BigInteger, Index, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.database import Base
@@ -69,6 +69,8 @@ class IndexJobRow(Base):
     kind: Mapped[str]
     state: Mapped[str]
     actor_user_id: Mapped[str]
+    owner_instance_id: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[int | None] = mapped_column(BigInteger)
     expected_revision: Mapped[int | None] = mapped_column(default=None)
     previous_version_id: Mapped[str | None] = mapped_column(default=None)
     previous_revision: Mapped[int | None] = mapped_column(default=None)

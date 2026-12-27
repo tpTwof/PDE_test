@@ -5,7 +5,7 @@ from hashlib import sha256
 from secrets import token_urlsafe
 
 from pwdlib import PasswordHash
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, inspect, select, text
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
@@ -74,7 +74,7 @@ def digest(value: str) -> str:
 
 def ensure_schema_migration() -> None:
     with database(write=True) as db:
-        cols = {row[1] for row in db.execute(text("PRAGMA table_info(accounts)")).fetchall()}
+        cols = {col["name"] for col in inspect(db.connection()).get_columns("accounts")}
         if not cols:
             return
         added_username = False
@@ -86,7 +86,7 @@ def ensure_schema_migration() -> None:
         if "status" not in cols:
             db.execute(text("ALTER TABLE accounts ADD COLUMN status VARCHAR DEFAULT 'active'"))
         if "is_demo" not in cols:
-            db.execute(text("ALTER TABLE accounts ADD COLUMN is_demo BOOLEAN DEFAULT 0"))
+            db.execute(text("ALTER TABLE accounts ADD COLUMN is_demo BOOLEAN DEFAULT FALSE"))
         if "revision" not in cols:
             db.execute(text("ALTER TABLE accounts ADD COLUMN revision INTEGER DEFAULT 1"))
         if "created_at" not in cols:
@@ -104,8 +104,10 @@ def ensure_schema_migration() -> None:
                 )
             ).fetchall()
             for uid, raw_groups in legacy_rows:
-                groups = json.loads(raw_groups) if isinstance(raw_groups, str) else []
-                is_demo = 1 if uid in {"employee", "hr", "finance"} else 0
+                groups = (
+                    json.loads(raw_groups) if isinstance(raw_groups, str) else (raw_groups or [])
+                )
+                is_demo = uid in {"employee", "hr", "finance"}
                 dept = "hr" if "hr" in groups else ("finance" if "finance" in groups else None)
                 db.execute(
                     text(

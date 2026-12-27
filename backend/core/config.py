@@ -68,8 +68,12 @@ class Settings(BaseSettings):
     verifier_port: int = Field(11434, ge=1, le=65535)
     verifier_timeout: float = Field(20, gt=0)
     verifier_concurrency: int = Field(1, gt=0)
+    chat_rate_limit_qpm: int = Field(0, ge=0)
+    chat_daily_quota: int = Field(0, ge=0)
     turn_timing_enabled: bool = False
     stream_timeout: float = Field(15, gt=0)
+    job_shutdown_timeout: float = Field(15, gt=0, le=600)
+    lease_seconds: int = Field(90, ge=9, le=3600)
 
 
 settings = Settings()

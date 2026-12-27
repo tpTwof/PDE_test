@@ -1,15 +1,19 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from threading import Event
 from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, or_, select, text
 
 from backend.auth.schema import RequestContext
-from backend.core.database import database, lock_for_update
+from backend.core.database import database, is_sqlite, lock_for_update
 from backend.core.exceptions import Failure
+from backend.core.leases import OWNER_ID, lease_deadline, now_seconds
 from backend.core.schema import ErrorResponse, new_id
 
+from .ingestion.uploads import cleanup_upload
 from .model import AdminIdempotency, Fragment, IndexJobRow, KnowledgeBaseRow, Version
 from .policy import (
     DEFAULT_KNOWLEDGE_BASES,
@@ -164,24 +168,38 @@ def all_embeddable(context: RequestContext, version_ids: list[str]) -> bool:
         return all(can_access(context, doc, "embed") for doc in docs)
 
 
-def verify_refs(context: RequestContext, refs: list[EvidenceRef], purpose: AccessPurpose) -> None:
-    """Recheck a whole historical turn without reading or serializing its text."""
-    if not refs:
-        return
+def allowed_groups(
+    context: RequestContext, groups: dict[str, list[EvidenceRef]], purpose: AccessPurpose
+) -> set[str]:
+    """Return only groups whose complete evidence set is still authorized."""
+    from itertools import batched
+
+    ids = {ref.evidence_id for refs in groups.values() for ref in refs}
+    allowed = {}
     with database() as db:
-        ids = {ref.evidence_id for ref in refs}
-        query = (
-            select(Fragment.evidence_id, Version)
-            .join(Version, Fragment.version_id == Version.version_id)
-            .where(Fragment.evidence_id.in_(ids))
-        )
-        allowed = {
-            eid: (doc.version_id, doc.revision)
-            for eid, doc in db.execute(query)
-            if can_access(context, doc, purpose)
-        }
-        if any(allowed.get(ref.evidence_id) != (ref.version_id, ref.revision) for ref in refs):
-            raise Failure(404)
+        for batch in batched(ids, 500):
+            query = (
+                select(Fragment.evidence_id, Version)
+                .join(Version, Fragment.version_id == Version.version_id)
+                .where(Fragment.evidence_id.in_(batch))
+            )
+            allowed.update(
+                {
+                    eid: (doc.version_id, doc.revision)
+                    for eid, doc in db.execute(query)
+                    if can_access(context, doc, purpose)
+                }
+            )
+    return {
+        key
+        for key, refs in groups.items()
+        if all(allowed.get(ref.evidence_id) == (ref.version_id, ref.revision) for ref in refs)
+    }
+
+
+def verify_refs(context: RequestContext, refs: list[EvidenceRef], purpose: AccessPurpose) -> None:
+    if refs and not allowed_groups(context, {"turn": refs}, purpose):
+        raise Failure(404)
 
 
 def citation_metadata(
@@ -331,6 +349,22 @@ def list_version_evidence(
         return EvidencePageResponse(items=page, next_cursor=next_cursor)
 
 
+# Workers retain their own stop event across lifespan restarts.
+abandoned_jobs: ContextVar[Event | None] = ContextVar("abandoned_jobs", default=None)
+
+
+def _require_job_owner(db, job: IndexJobRow) -> None:
+    abandoned = abandoned_jobs.get()
+    if abandoned and abandoned.is_set():
+        raise Failure(503)
+    if not is_sqlite and (
+        job.owner_instance_id != OWNER_ID
+        or not job.lease_expires_at
+        or job.lease_expires_at <= now_seconds(db)
+    ):
+        raise Failure(409, "索引任务租约已失效")
+
+
 def create_ingest_version_and_job(
     context: RequestContext,
     kb_id: str,
@@ -342,6 +376,7 @@ def create_ingest_version_and_job(
     checksum: str,
     file_path: str,
     idempotency_key: str,
+    job_id: str | None = None,
 ) -> tuple[IndexJob, bool]:
     """Create a processing version + queued ingest job, respecting 24h idempotency.
 
@@ -353,6 +388,8 @@ def create_ingest_version_and_job(
         f"{kb_id}|{document_no}|{version}|{title}|{applicability}|{checksum}".encode()
     ).hexdigest()
     with database(write=True) as db:
+        # Serialize first inserts even when neither the version nor the key exists.
+        db.scalar(lock_for_update(select(KnowledgeBaseRow).where(KnowledgeBaseRow.kb_id == kb_id)))
         _require_managed_kb(db, context, kb_id)
         idem = db.scalar(
             lock_for_update(
@@ -421,7 +458,7 @@ def create_ingest_version_and_job(
                     updated_at=ts,
                 )
             )
-        job_id = new_id()
+        job_id = job_id or new_id()
         job = IndexJobRow(
             job_id=job_id,
             request_id=context.request_id,
@@ -429,6 +466,8 @@ def create_ingest_version_and_job(
             version_id=version_id,
             kind="ingest",
             state="queued",
+            owner_instance_id=None if is_sqlite else OWNER_ID,
+            lease_expires_at=None if is_sqlite else lease_deadline(db),
             actor_user_id=context.user.user_id,
             expected_revision=dup.revision if dup else 1,
             file_path=file_path,
@@ -471,6 +510,7 @@ def mark_job_running(job_id: str) -> IndexJobRow | None:
         job = db.scalar(lock_for_update(select(IndexJobRow).where(IndexJobRow.job_id == job_id)))
         if not job or job.state != "queued":
             return None
+        _require_job_owner(db, job)
         job.state = "running"
         job.updated_at = ts
         db.flush()
@@ -480,12 +520,19 @@ def mark_job_running(job_id: str) -> IndexJobRow | None:
 def complete_ingest_job(job_id: str, fragments: list[DocumentFragment]) -> IndexJob:
     ts = _now_iso()
     with database(write=True) as db:
-        job = db.get(IndexJobRow, job_id)
+        job = db.scalar(lock_for_update(select(IndexJobRow).where(IndexJobRow.job_id == job_id)))
         if not job:
             raise Failure(404)
-        doc = db.get(Version, job.version_id)
+        if job.state != "running":
+            return _to_job(job)
+        _require_job_owner(db, job)
+        doc = db.scalar(
+            lock_for_update(select(Version).where(Version.version_id == job.version_id))
+        )
         if not doc:
             raise Failure(404)
+        if doc.state != "processing" or doc.revision != job.expected_revision:
+            raise Failure(409)
         db.execute(delete(Fragment).where(Fragment.version_id == doc.version_id))
         for count, fragment in enumerate(fragments, 1):
             loc = fragment.location
@@ -505,6 +552,8 @@ def complete_ingest_job(job_id: str, fragments: list[DocumentFragment]) -> Index
         job.state = "succeeded"
         job.updated_at = ts
         db.flush()
+        # A large bulk insert can run past the lease while blocking renewal.
+        _require_job_owner(db, job)
         return _to_job(job)
 
 
@@ -523,6 +572,7 @@ def fail_job(
             return None
         if job.state not in ("queued", "running"):
             return _to_job(job)
+        _require_job_owner(db, job)
         err = ErrorResponse(
             request_id=job.request_id,
             code=code,
@@ -533,22 +583,41 @@ def fail_job(
         job.error = err.model_dump()
         job.updated_at = ts
         if mark_version_failed:
-            doc = db.get(Version, job.version_id)
-            if doc and doc.state == "processing":
+            doc = db.scalar(
+                lock_for_update(select(Version).where(Version.version_id == job.version_id))
+            )
+            if doc and doc.state == "processing" and job.expected_revision in (None, doc.revision):
                 doc.state = "failed"
                 doc.revision += 1
                 doc.updated_at = ts
         db.flush()
+        _require_job_owner(db, job)
         return _to_job(job)
 
 
 def recover_interrupted_jobs() -> int:
     ts = _now_iso()
     recovered = 0
+    uploads = []
+
+    def cleanup_after_commit(_session):
+        for job_id, file_path in uploads:
+            cleanup_upload(job_id, file_path)
+
     with database(write=True) as db:
-        rows = list(
-            db.scalars(select(IndexJobRow).where(IndexJobRow.state.in_(["queued", "running"])))
-        )
+        stmt = select(IndexJobRow).where(IndexJobRow.state.in_(["queued", "running"]))
+        if not is_sqlite:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET LOCAL lock_timeout='2s'"))
+                db.execute(text("SET LOCAL statement_timeout='5s'"))
+            stmt = stmt.where(
+                or_(
+                    IndexJobRow.owner_instance_id.is_(None),
+                    IndexJobRow.lease_expires_at.is_(None),
+                    IndexJobRow.lease_expires_at <= now_seconds(db),
+                )
+            ).with_for_update(skip_locked=True)
+        rows = list(db.scalars(stmt))
         for job in rows:
             job.state = "failed"
             job.error = ErrorResponse(
@@ -559,13 +628,21 @@ def recover_interrupted_jobs() -> int:
             ).model_dump()
             job.updated_at = ts
             if job.kind == "ingest":
+                if job.file_path:
+                    uploads.append((job.job_id, job.file_path))
                 doc = db.get(Version, job.version_id)
-                if doc and doc.state == "processing":
+                if (
+                    doc
+                    and doc.state == "processing"
+                    and job.expected_revision in (None, doc.revision)
+                ):
                     doc.state = "failed"
                     doc.revision += 1
                     doc.updated_at = ts
             recovered += 1
         db.flush()
+        if uploads:
+            event.listen(db, "after_commit", cleanup_after_commit, once=True)
     return recovered
 
 
@@ -664,6 +741,8 @@ def create_publish_job(
             version_id=doc.version_id,
             kind="publish",
             state="queued",
+            owner_instance_id=None if is_sqlite else OWNER_ID,
+            lease_expires_at=None if is_sqlite else lease_deadline(db),
             actor_user_id=context.user.user_id,
             expected_revision=revision,
             previous_version_id=prev_pub.version_id if prev_pub else None,
@@ -701,7 +780,24 @@ def load_version_for_embedding(
         return DocumentVersion.model_validate(doc), resolve_draft_policy(doc), rows
 
 
-def activate_version(job_id: str) -> tuple[IndexJob, str | None]:
+def can_build_vectors(job_id: str, version_id: str, revision: int) -> bool:
+    """Recheck the policy snapshot and lease immediately before sending texts."""
+    with database() as db:
+        job = db.get(IndexJobRow, job_id)
+        if not job or job.state != "running" or job.version_id != version_id:
+            return False
+        doc = db.get(Version, version_id)
+        _require_job_owner(db, job)
+        return (
+            doc is not None
+            and doc.state in ("draft", "published")
+            and doc.revision == revision == job.expected_revision
+        )
+
+
+def activate_version(
+    job_id: str, install_vectors: Callable[[], None] | None = None
+) -> tuple[IndexJob, str | None]:
     """Atomically switch published version while verifying both candidate and previous revisions."""
     ts = _now_iso()
     conflict_msg: str | None = None
@@ -712,6 +808,7 @@ def activate_version(job_id: str) -> tuple[IndexJob, str | None]:
             raise Failure(404)
         if job.state != "running":
             return _to_job(job), None
+        _require_job_owner(db, job)
         # Serialize first publications even when no published Version exists yet.
         db.scalar(
             lock_for_update(select(KnowledgeBaseRow).where(KnowledgeBaseRow.kb_id == job.kb_id))
@@ -766,9 +863,14 @@ def activate_version(job_id: str) -> tuple[IndexJob, str | None]:
             ).model_dump()
             job.updated_at = ts
             db.flush()
+            _require_job_owner(db, job)
             return _to_job(job), None
 
         assert doc is not None
+        # Fencing the side effect prevents stale workers writing the same vector IDs.
+        _require_job_owner(db, job)
+        if install_vectors is not None:
+            install_vectors()
         draft_pol = resolve_draft_policy(doc)
         doc.state = "published"
         doc.is_published = True
@@ -778,6 +880,7 @@ def activate_version(job_id: str) -> tuple[IndexJob, str | None]:
         job.state = "succeeded"
         job.updated_at = ts
         db.flush()
+        _require_job_owner(db, job)
         return _to_job(job), retired_id
 
 

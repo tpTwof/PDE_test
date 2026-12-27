@@ -1069,6 +1069,8 @@ export interface components {
         /** @description 请求过多 · rate_limited */
         E429: {
             headers: {
+                /** @description 再次提交前至少等待的秒数 */
+                "Retry-After": number;
                 /** @description 本次 HTTP 请求标识 */
                 "X-Request-ID"?: string;
                 [name: string]: unknown;

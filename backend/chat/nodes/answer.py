@@ -23,7 +23,7 @@ from backend.infrastructure.verifier import verify
 from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.schema import RetrievalResult
 
-from ..access import recheck_turn
+from ..access import check_lease, recheck_turn
 from ..events import TurnDeltaEvent, channel, emit, progress
 from ..prompts.templates import MEMORY_SUMMARY, RAG_ANSWER, RAG_ANSWER_COMPACT
 from ..schema import (
@@ -116,6 +116,7 @@ async def retrieve_evidence(state: ChatState, runtime: Runtime[RequestContext]) 
 
             def lookup():
                 timing.mark("retrieval_wait", start=start)
+                check_lease()
 
                 def reranking():
                     anyio.from_thread.run(progress, "reranking", "正在精排证据", q.part_no)

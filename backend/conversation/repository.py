@@ -1,11 +1,13 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, tuple_
 
+from backend.chat.ratelimit import admit
 from backend.chat.schema import ChatRequest
-from backend.core.database import database, lock_for_update
+from backend.core.database import check_owner, database, is_sqlite, lock_for_update
 from backend.core.exceptions import Failure
+from backend.core.leases import OWNER_ID, lease_deadline, now_seconds
 from backend.core.schema import new_id
 from backend.knowledge_base.schema import EvidenceRef
 
@@ -101,7 +103,13 @@ def reserve_turn(
             return previous
         if request.conversation_id:
             thread = owned(user_id, request.conversation_id, pending=True, lock=True)
-            if any(not r.checkpoint_id for r in records(thread.conversation_id)):
+            if db.scalar(
+                select(Record.turn_id)
+                .where(
+                    Record.conversation_id == thread.conversation_id, Record.checkpoint_id.is_(None)
+                )
+                .limit(1)
+            ):
                 raise Failure(409)
             if not thread.checkpoint_id:
                 raise Failure(404)
@@ -123,6 +131,10 @@ def reserve_turn(
             idempotency_key=idempotency_key,
             created_at=now(),
         )
+        if db.get_bind().dialect.name == "postgresql":
+            row.owner_instance_id = OWNER_ID
+            row.lease_expires_at = lease_deadline(db)
+        admit(db, user_id)
         db.add(row)
         return TurnReservation(
             user_id=user_id,
@@ -135,6 +147,32 @@ def reserve_turn(
         )
 
 
+def _owns_reservation(db, row: Record) -> bool:
+    if db.get_bind().dialect.name != "postgresql":
+        return True
+    return (
+        row.owner_instance_id == OWNER_ID
+        and row.lease_expires_at is not None
+        and row.lease_expires_at > now_seconds(db)
+    )
+
+
+def require_live(item: TurnReservation) -> None:
+    if is_sqlite:
+        return
+    with database() as db:
+        check_owner(db)
+        row = db.get(Record, item.turn_id)
+        if (
+            not row
+            or row.checkpoint_id
+            or row.conversation_id != item.conversation_id
+            or row.user_id != item.user_id
+            or not _owns_reservation(db, row)
+        ):
+            raise Failure(409)
+
+
 def save_turn(
     reservation: TurnReservation,
     result: ChatGraphResult,
@@ -143,10 +181,11 @@ def save_turn(
 ) -> Record:
     with database(write=True) as db:
         thread = owned(reservation.user_id, reservation.conversation_id, pending=True, lock=True)
-        row = db.get(Record, reservation.turn_id)
+        row = db.get(Record, reservation.turn_id, with_for_update=True, populate_existing=True)
         if (
             not row
             or row.checkpoint_id
+            or not _owns_reservation(db, row)
             or row.conversation_id != thread.conversation_id
             or thread.checkpoint_id != reservation.checkpoint_id
             or result.turn_id != row.turn_id
@@ -162,6 +201,7 @@ def save_turn(
                         ref=ref.model_dump(),
                     )
                 )
+        row.owner_instance_id = row.lease_expires_at = None
         row.refs = [r.model_dump() for r in refs]
         thread.checkpoint_id = row.checkpoint_id = checkpoint_id
         thread.updated_at = now()
@@ -210,10 +250,19 @@ def cancel_turn(reservation: TurnReservation) -> bool:
                 select(Thread).where(Thread.conversation_id == reservation.conversation_id)
             )
         )
+        if not thread and not reservation.checkpoint_id and not is_sqlite:
+            # Recovery already purged an expired first turn. Its worker may
+            # have raced the graph purge before noticing that it lost the lease.
+            return True
         if not thread or thread.user_id != reservation.user_id:
             return False
-        row = db.get(Record, reservation.turn_id)
-        if row and row.conversation_id == thread.conversation_id and not row.checkpoint_id:
+        row = db.get(Record, reservation.turn_id, with_for_update=True, populate_existing=True)
+        if (
+            row
+            and row.conversation_id == thread.conversation_id
+            and not row.checkpoint_id
+            and _owns_reservation(db, row)
+        ):
             db.delete(row)
             if not thread.checkpoint_id:
                 db.delete(thread)
@@ -221,30 +270,65 @@ def cancel_turn(reservation: TurnReservation) -> bool:
         return False
 
 
+def _bound_recovery(db):
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SET LOCAL lock_timeout='2s'"))
+        db.execute(text("SET LOCAL statement_timeout='5s'"))
+
+
 def recover() -> list[Thread]:
     with database(write=True) as db:
-        db.execute(delete(Record).where(Record.checkpoint_id.is_(None)))
+        _bound_recovery(db)
+        stale = delete(Record).where(Record.checkpoint_id.is_(None))
+        if db.get_bind().dialect.name == "postgresql":
+            stale = stale.where(
+                Record.lease_expires_at.is_(None) | (Record.lease_expires_at <= now_seconds(db))
+            )
+        db.execute(stale)
+        # A first turn with an active lease has no committed checkpoint yet.
+        has_turn = (
+            select(Record.turn_id).where(Record.conversation_id == Thread.conversation_id).exists()
+        )
         items = list(
-            db.scalars(select(Thread).where((Thread.checkpoint_id.is_(None)) | Thread.is_deleted))
+            db.scalars(
+                select(Thread).where(
+                    Thread.is_deleted | (Thread.checkpoint_id.is_(None) & ~has_turn)
+                )
+            )
         )
         for item in items:
             item.is_deleted = True
         return items
 
 
-def threads(user_id: str, offset: int, limit: int) -> list[Thread]:
+def threads(user_id: str, after: Thread | None, limit: int) -> list[Thread]:
+    stmt = select(Thread).where(
+        Thread.user_id == user_id, Thread.checkpoint_id.is_not(None), ~Thread.is_deleted
+    )
+    if after:
+        stmt = stmt.where(
+            tuple_(Thread.updated_at, Thread.conversation_id)
+            < (after.updated_at, after.conversation_id)
+        )
     with database() as db:
         return list(
             db.scalars(
-                select(Thread)
-                .where(
-                    Thread.user_id == user_id, Thread.checkpoint_id.is_not(None), ~Thread.is_deleted
-                )
-                .order_by(Thread.updated_at.desc(), Thread.conversation_id.desc())
-                .offset(offset)
-                .limit(limit)
+                stmt.order_by(Thread.updated_at.desc(), Thread.conversation_id.desc()).limit(limit)
             )
         )
+
+
+def page_records(cid: str, cursor: str | None, limit: int) -> list[Record]:
+    stmt = select(Record).where(Record.conversation_id == cid, Record.checkpoint_id.is_not(None))
+    with database() as db:
+        if cursor:
+            anchor = db.get(Record, cursor)
+            if not anchor or anchor.conversation_id != cid or not anchor.checkpoint_id:
+                raise Failure(422)
+            stmt = stmt.where(
+                tuple_(Record.created_at, Record.turn_id) > (anchor.created_at, anchor.turn_id)
+            )
+        return list(db.scalars(stmt.order_by(Record.created_at, Record.turn_id).limit(limit)))
 
 
 def history_refs(cids: list[str]) -> dict[str, list[EvidenceRef]]:
@@ -282,6 +366,7 @@ def mark_deleted(user_id: str, cid: str) -> Thread:
 
 def purge(cid: str) -> None:
     with database(write=True) as db:
+        _bound_recovery(db)
         db.execute(
             delete(Link).where(
                 Link.turn_id.in_(select(Record.turn_id).where(Record.conversation_id == cid))

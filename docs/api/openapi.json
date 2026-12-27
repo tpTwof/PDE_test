@@ -4808,6 +4808,14 @@
           }
         },
         "headers": {
+          "Retry-After": {
+            "description": "再次提交前至少等待的秒数",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
           "X-Request-ID": {
             "schema": {
               "type": "string",

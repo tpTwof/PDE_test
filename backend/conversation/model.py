@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Index, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Index, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.database import Base
@@ -13,6 +13,7 @@ class Thread(Base):
     updated_at: Mapped[str]
     checkpoint_id: Mapped[str | None]
     is_deleted: Mapped[bool] = mapped_column(default=False)
+    __table_args__ = (Index("ix_conversation_page", "user_id", "updated_at", "conversation_id"),)
 
 
 class MemorySummary(Base):
@@ -34,7 +35,13 @@ class Record(Base):
     created_at: Mapped[str]
     checkpoint_id: Mapped[str | None]
     refs: Mapped[list[dict]] = mapped_column(JSON, default=list)
-    __table_args__ = (Index("ix_keys", "user_id", "idempotency_key"),)
+    owner_instance_id: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[int | None] = mapped_column(BigInteger)
+    __table_args__ = (
+        Index("ix_keys", "user_id", "idempotency_key"),
+        Index("ix_turn_page", "conversation_id", "created_at", "turn_id"),
+        Index("ix_turn_lease", "checkpoint_id", "lease_expires_at"),
+    )
 
 
 class Link(Base):

@@ -18,15 +18,19 @@ from backend.chat.nodes.answer import drain_memory_tasks
 from backend.conversation import router as conversation
 from backend.conversation import schema as turns
 from backend.conversation.service import Conversations
-from backend.core import timing
+from backend.core import leases, timing
 from backend.core.config import ROOT
 from backend.core.database import engine, ensure_schema, exclusive_instance
 from backend.core.exceptions import Failure
 from backend.core.schema import Schema, new_id
-from backend.infrastructure.checkpointer import open_checkpointer
+from backend.infrastructure.checkpointer import is_postgres_checkpointer, open_checkpointer
 from backend.knowledge_base import router as knowledge_base
 from backend.knowledge_base import schema as evidence
-from backend.knowledge_base.ingestion.jobs import drain_index_jobs
+from backend.knowledge_base.ingestion.jobs import (
+    drain_index_jobs,
+    start_index_jobs,
+    stop_index_jobs,
+)
 from backend.knowledge_base.retrieval.cache import token_cache
 from backend.knowledge_base.retrieval.rerank import reranker
 from backend.knowledge_base.service import initialize_knowledge_bases, recover_jobs
@@ -34,17 +38,35 @@ from backend.knowledge_base.service import initialize_knowledge_bases, recover_j
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    with exclusive_instance(engine):
+    guard = exclusive_instance(engine, shared=is_postgres_checkpointer())
+    await asyncio.to_thread(guard.__enter__)
+    try:
         async with serving(app):
             yield
+    finally:
+        await asyncio.to_thread(guard.__exit__, None, None, None)
+
+
+def _initialize():
+    from sqlalchemy import text
+
+    from backend.core.database import database
+
+    ensure_schema(engine)
+    if engine.dialect.name == "postgresql":
+        with database(write=True) as db:
+            db.execute(text("SELECT pg_advisory_xact_lock(73543)"))
+            initialize_accounts()
+            initialize_knowledge_bases()
+    else:
+        initialize_accounts()
+        initialize_knowledge_bases()
+    recover_jobs()
 
 
 @asynccontextmanager
 async def serving(app: FastAPI) -> AsyncIterator[None]:
-    ensure_schema(engine)
-    initialize_accounts()
-    initialize_knowledge_bases()
-    recover_jobs()
+    await asyncio.to_thread(_initialize)
     types = [
         t
         for module in (schema, turns, evidence)
@@ -54,15 +76,37 @@ async def serving(app: FastAPI) -> AsyncIterator[None]:
     async with open_checkpointer(types) as saver:
         app.state.conversations = Conversations(build_graph(saver))
         await app.state.conversations.recover()
+
+        async def renew():
+            await asyncio.to_thread(leases.renew)
+
+        async def recover():
+            async with asyncio.timeout(10):
+                await app.state.conversations.recover()
+                if not stop.is_set():
+                    await asyncio.to_thread(recover_jobs)
+
+        stop = asyncio.Event()
+        tasks = []
+        if engine.dialect.name == "postgresql":
+            tasks = [
+                asyncio.create_task(leases.maintain(stop, action)) for action in (renew, recover)
+            ]
         token_cache.invalidate()
-        reranker.start()
+        start_index_jobs()
         try:
+            reranker.start()
             yield
         finally:
-            await drain_memory_tasks()
-            await asyncio.to_thread(drain_index_jobs)
-            await asyncio.to_thread(reranker.close)
-            token_cache.invalidate()
+            stop_index_jobs()
+            try:
+                await asyncio.to_thread(drain_index_jobs)
+                await drain_memory_tasks()
+                await asyncio.to_thread(reranker.close)
+            finally:
+                stop.set()
+                await asyncio.gather(*tasks)
+                token_cache.invalidate()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -72,7 +116,10 @@ def error(request: Request, exc: Failure) -> JSONResponse:
     return JSONResponse(
         exc.response(request.state.request_id).model_dump(),
         status_code=exc.status,
-        headers={"X-Request-ID": request.state.request_id},
+        headers={
+            "X-Request-ID": request.state.request_id,
+            **({"Retry-After": str(exc.retry_after)} if exc.retry_after else {}),
+        },
     )
 
 

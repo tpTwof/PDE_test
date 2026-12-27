@@ -116,3 +116,19 @@ test("stop discards buffered events in the same read", async (t) => {
   ctrl.abort();
   await assert.rejects(events.next(), { name: "AbortError" });
 });
+
+test("429 shows wait seconds without retrying the submission", async (t) => {
+  const request = t.mock.method(globalThis, "fetch", async () =>
+    Response.json(
+      { message: "提问次数已达上限" },
+      { status: 429, headers: { "Retry-After": "17" } },
+    ),
+  );
+  await assert.rejects(
+    Array.fromAsync(
+      createTurn({ question: "问题" }, "k", new AbortController().signal),
+    ),
+    { status: 429, message: "提问次数已达上限，请在 17 秒后重试" },
+  );
+  assert.equal(request.mock.callCount(), 1);
+});

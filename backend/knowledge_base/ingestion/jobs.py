@@ -1,7 +1,9 @@
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
-from threading import Lock
+from queue import SimpleQueue
+from threading import Event, Lock, Thread
+from time import monotonic
 
 from backend.auth import service as auth_service
 from backend.auth.schema import RequestContext
@@ -17,10 +19,9 @@ from ..policy import can_manage_kb
 from ..schema import IndexJob
 from .embed import build_version_chunks
 from .parsers import DOCX, parse_document
+from .uploads import cleanup_upload
 
 _logger = logging.getLogger(__name__)
-_executor_lock = Lock()
-_executor: ThreadPoolExecutor | None = None
 
 
 def _check_actor_permission(
@@ -42,20 +43,11 @@ def _check_actor_permission(
     return ctx
 
 
-def _cleanup_file(path_str: str | None) -> None:
-    if not path_str:
-        return
-    try:
-        Path(path_str).unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
 def run_index_job(job_id: str) -> IndexJob:
     try:
         return _run_index_job(job_id)
-    except Exception:
-        _logger.exception("Index job failed job_id=%s", job_id)
+    except Exception as exc:
+        _logger.warning("Index job failed job_id=%s error=%s", job_id, type(exc).__name__)
         job = repository.load_job_raw(job_id)
         if not job:
             raise
@@ -67,7 +59,7 @@ def run_index_job(job_id: str) -> IndexJob:
             mark_version_failed=job.kind == "ingest",
         )
         if job.kind == "ingest":
-            _cleanup_file(job.file_path)
+            cleanup_upload(job_id, job.file_path)
         if not failed:
             raise
         return failed
@@ -83,7 +75,7 @@ def _run_index_job(job_id: str) -> IndexJob:
 
     ctx = _check_actor_permission(job.actor_user_id, job.kb_id, job.request_id)
     if ctx is None:
-        _cleanup_file(job.file_path)
+        cleanup_upload(job_id, job.file_path)
         failed = repository.fail_job(
             job_id,
             "forbidden",
@@ -110,6 +102,7 @@ def _run_publish(job_id: str, version_id: str, ctx: RequestContext) -> IndexJob:
         assert failed is not None
         return failed
     doc, policy, rows = loaded
+    install_vectors = None
     provider = get_embedding_provider()
     if provider is not None:
         can_embed = (not provider.is_external) or (
@@ -120,12 +113,20 @@ def _run_publish(job_id: str, version_id: str, ctx: RequestContext) -> IndexJob:
                 chunks = build_version_chunks(doc, rows)
                 if chunks:
                     texts = [text for _cid, text, _sources in chunks]
+                    if not repository.can_build_vectors(job_id, version_id, doc.revision):
+                        failed = repository.fail_job(
+                            job_id, "conflict", "候选版本在发布期间已发生变更，发布已中止"
+                        )
+                        assert failed is not None
+                        return failed
                     vectors = provider.embed_documents(texts)
                     items = [
                         (cid, vec, sources)
                         for (cid, _text, sources), vec in zip(chunks, vectors, strict=True)
                     ]
-                    vector_store.upsert_version(version_id, provider.model_name, items)
+                    install_vectors = partial(
+                        vector_store.upsert_version, version_id, provider.model_name, items
+                    )
             except Exception as exc:  # noqa: BLE001 - keep draft/old version intact on index error
                 failed = repository.fail_job(
                     job_id,
@@ -138,7 +139,7 @@ def _run_publish(job_id: str, version_id: str, ctx: RequestContext) -> IndexJob:
 
     from ..retrieval.cache import token_cache
 
-    result, retired_old_id = repository.activate_version(job_id)
+    result, retired_old_id = repository.activate_version(job_id, install_vectors)
     if result.state == "succeeded":
         token_cache.invalidate(version_id, retired_old_id)
     if retired_old_id:
@@ -189,29 +190,116 @@ def _run_ingest(job_id: str, file_path: str | None) -> IndexJob:
         assert failed is not None
         return failed
     finally:
-        _cleanup_file(file_path)
+        cleanup_upload(job_id, file_path)
+
+
+class _Workers:
+    """Daemon workers can be abandoned even if a provider never returns."""
+
+    def __init__(self):
+        self.queue: SimpleQueue[str | None] = SimpleQueue()
+        self.abandoned = Event()
+        self.threads = [Thread(target=self.work, daemon=True, name=f"kb-job-{i}") for i in range(2)]
+        for thread in self.threads:
+            thread.start()
+
+    def work(self):
+        repository.abandoned_jobs.set(self.abandoned)
+        while (job_id := self.queue.get()) is not None:
+            if self.abandoned.is_set():
+                return
+            try:
+                run_index_job(job_id)
+            except Exception as exc:  # noqa: BLE001 - a worker must survive a failed transaction
+                _logger.warning("Index job stopped job_id=%s error=%s", job_id, type(exc).__name__)
+            finally:
+                with _lock:
+                    if _active.get(job_id) is self:
+                        del _active[job_id]
+
+    def drain(self, timeout: float) -> bool:
+        deadline = monotonic() + timeout
+        for _thread in self.threads:
+            self.queue.put(None)
+        for thread in self.threads:
+            thread.join(max(0, deadline - monotonic()))
+        if any(t.is_alive() for t in self.threads):
+            self.abandoned.set()
+            # Do not wait on database locks here. Nonterminal rows are durable and
+            # recovered by SQLite startup or the PG expired-lease sweep.
+            _logger.warning("Index job drain timed out; unfinished jobs pending recovery")
+            return False
+        return True
+
+
+_lock = Lock()
+_workers: _Workers | None = None
+_active: dict[str, _Workers] = {}
+_lifespans = 0
+
+
+def active_job_ids() -> list[str]:
+    """Include queued and draining work, never abandoned or failed workers."""
+    with _lock:
+        return list(_active)
+
+
+def start_index_jobs() -> None:
+    global _lifespans
+    with _lock:
+        _lifespans += 1
+
+
+def stop_index_jobs() -> None:
+    global _lifespans
+    with _lock:
+        _lifespans = max(0, _lifespans - 1)
+
+
+def require_accepting_jobs() -> None:
+    with _lock:
+        if not _lifespans:
+            raise Failure(503, "索引任务正在停止，请稍后重试")
 
 
 def enqueue_job(job_id: str) -> None:
-    global _executor
-    with _executor_lock:
-        if _executor is None:
-            _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kb-job")
-        future = _executor.submit(run_index_job, job_id)
-
-    def report_failure(done):
-        try:
-            done.result()
-        except Exception:
-            _logger.exception("Failed to persist terminal state job_id=%s", job_id)
-
-    future.add_done_callback(report_failure)
+    global _workers
+    with _lock:
+        if _lifespans:
+            if _workers is None:
+                _workers = _Workers()
+            if job_id not in _active:
+                _active[job_id] = _workers
+                try:
+                    _workers.queue.put(job_id)
+                except BaseException:
+                    del _active[job_id]
+                    raise
+            return
+    # Shutdown raced with the creation transaction.
+    job = repository.load_job_raw(job_id)
+    if job:
+        repository.fail_job(
+            job_id,
+            "unavailable",
+            "索引服务已停止，请重试",
+            is_retryable=True,
+            mark_version_failed=job.kind == "ingest",
+        )
+        cleanup_upload(job_id, job.file_path)
+    raise Failure(503)
 
 
 def drain_index_jobs() -> None:
-    """Finish queued work before releasing the business database owner lock."""
-    global _executor
-    with _executor_lock:
-        if _executor is not None:
-            _executor.shutdown(wait=True)
-            _executor = None
+    global _workers
+    with _lock:
+        if _lifespans:
+            return
+        workers, _workers = _workers, None
+    if workers:
+        try:
+            workers.drain(settings.job_shutdown_timeout)
+        finally:
+            with _lock:
+                for job_id in [key for key, owner in _active.items() if owner is workers]:
+                    del _active[job_id]
