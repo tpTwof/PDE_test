@@ -281,9 +281,17 @@ def recover() -> list[Thread]:
         _bound_recovery(db)
         stale = delete(Record).where(Record.checkpoint_id.is_(None))
         if db.get_bind().dialect.name == "postgresql":
-            stale = stale.where(
-                Record.lease_expires_at.is_(None) | (Record.lease_expires_at <= now_seconds(db))
+            expired = (
+                select(Record.turn_id)
+                .where(
+                    Record.checkpoint_id.is_(None),
+                    Record.lease_expires_at.is_(None)
+                    | (Record.lease_expires_at <= now_seconds(db)),
+                )
+                .with_for_update(skip_locked=True)
+                .cte("expired")
             )
+            stale = stale.where(Record.turn_id.in_(select(expired.c.turn_id)))
         db.execute(stale)
         # A first turn with an active lease has no committed checkpoint yet.
         has_turn = (

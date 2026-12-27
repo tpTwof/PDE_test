@@ -134,6 +134,61 @@ def test_heartbeat_tracks_queue_and_drops_worker_exceptions(monkeypatch):
     assert not jobs.active_job_ids()
 
 
+@pytest.mark.parametrize("lost_lease", [False, True])
+def test_ingest_conflict_respects_job_ownership(monkeypatch, tmp_path, lost_lease):
+    engine = storage.build_engine("sqlite://")
+    monkeypatch.setattr(storage, "engine", engine)
+    monkeypatch.setattr(repository, "is_sqlite", False)
+    monkeypatch.setattr(repository, "_require_managed_kb", lambda *_: None)
+    monkeypatch.setattr(jobs.settings, "data_dir", tmp_path)
+    context = SimpleNamespace(user=SimpleNamespace(user_id="user"), request_id="req")
+    monkeypatch.setattr(jobs, "_check_actor_permission", lambda *_: context)
+    key = new_id()
+    path = tmp_path / "uploads" / f"{key}.docx"
+    path.parent.mkdir()
+    path.write_bytes(b"doc")
+
+    def parse(*_):
+        with storage.database(write=True) as db:
+            if lost_lease:
+                db.get(IndexJobRow, key).lease_expires_at = 0
+            else:
+                db.get(Version, job.version_id).revision += 1
+        return [object()]
+
+    monkeypatch.setattr(jobs, "parse_document", parse)
+    try:
+        storage.ensure_schema(engine)
+        job, _ = repository.create_ingest_version_and_job(
+            context,
+            "kb",
+            job_id=key,
+            document_no="d",
+            version="v",
+            title="title",
+            applicability="",
+            checksum="s",
+            file_path=str(path),
+            idempotency_key=key,
+        )
+        if lost_lease:
+            with pytest.raises(Failure) as failure:
+                jobs.run_index_job(key)
+            assert failure.value.status == 409
+            assert repository.load_job_raw(key).state == "running"
+            assert path.exists()
+            assert repository.recover_interrupted_jobs() == 1
+        else:
+            result = jobs.run_index_job(key)
+            assert result.state == "failed"
+            assert result.error == Failure(409).response(context.request_id)
+            with storage.database() as db:
+                assert db.get(Version, job.version_id).state == "processing"
+        assert not path.exists()
+    finally:
+        engine.dispose()
+
+
 def test_expired_job_cannot_finish_or_overwrite_retried_ingest(monkeypatch, tmp_path):
     engine = storage.build_engine("sqlite://")
     monkeypatch.setattr(storage, "engine", engine)

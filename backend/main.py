@@ -80,17 +80,20 @@ async def serving(app: FastAPI) -> AsyncIterator[None]:
         async def renew():
             await asyncio.to_thread(leases.renew)
 
-        async def recover():
+        async def recover_turns():
             async with asyncio.timeout(10):
                 await app.state.conversations.recover()
-                if not stop.is_set():
-                    await asyncio.to_thread(recover_jobs)
+
+        async def recover_indexes():
+            async with asyncio.timeout(10):
+                await asyncio.to_thread(recover_jobs)
 
         stop = asyncio.Event()
         tasks = []
         if engine.dialect.name == "postgresql":
             tasks = [
-                asyncio.create_task(leases.maintain(stop, action)) for action in (renew, recover)
+                asyncio.create_task(leases.maintain(stop, action))
+                for action in (renew, recover_turns, recover_indexes)
             ]
         token_cache.invalidate()
         start_index_jobs()

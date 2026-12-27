@@ -1,6 +1,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from types import SimpleNamespace
 from weakref import WeakKeyDictionary
 
 import pytest
@@ -60,6 +61,24 @@ def test_audit_unsupported_excludes_replays(client, enable_mock_llm, monkeypatch
     logs = [m for m in caplog.messages if m.startswith("chat_audit ")]
     assert len(logs) == 2 and '"frequent":true' in logs[-1]
     assert "报销" not in str(logs)
+
+
+def test_suppressed_events_still_count_in_rolling_audit(monkeypatch, caplog):
+    stamps = iter([0, 0.1, 0.2, 59, 59.1, 61, 61.1, 121.1])
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(monotonic=stamps.__next__))
+    for i in range(8):
+        ratelimit.audit("employee", str(i), "rate_limited")
+    logs = [
+        json.loads(m.removeprefix("chat_audit "))
+        for m in caplog.messages
+        if m.startswith("chat_audit ")
+    ]
+    assert [(row["request_id"], row["count"], row["frequent"]) for row in logs] == [
+        ("0", 1, False),
+        ("2", 3, True),
+        ("5", 3, True),
+        ("7", 1, False),
+    ]
 
 
 def test_quota_boundary_and_longer_wait(monkeypatch):

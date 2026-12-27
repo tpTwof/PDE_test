@@ -10,7 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from tempfile import TemporaryDirectory
-from time import perf_counter
+from time import perf_counter, time
 from uuid import uuid4
 
 import httpx
@@ -20,12 +20,24 @@ QUESTION = "虚构活动报销的原始记录和凭证必须保存几年？"
 CASES = ("l0", "l1", "single", "followup", "history", "quota")
 
 
+def prime_quota(rounds):
+    """Keep the limited account exhausted even on runs longer than a minute."""
+    from backend.chat.ratelimit import admit
+    from backend.core.config import settings
+    from backend.core.database import database
+
+    day = int(time() // 86400)
+    settings.chat_daily_quota = rounds * 4 + 1
+    with database(write=True) as db:
+        for _ in range(settings.chat_daily_quota):
+            admit(db, "hr")
+    return day
+
+
 def exercise(rounds, workers):
     from backend.auth.model import Account
     from backend.auth.repository import passwords
     from backend.chat.nodes import answer, intent, router
-    from backend.chat.ratelimit import admit
-    from backend.core.config import settings
     from backend.core.database import database, engine
     from backend.core.schema import new_id
     from backend.infrastructure import vector_store
@@ -219,16 +231,15 @@ def exercise(rounds, workers):
                 for _ in range(rounds)
                 for kind in CASES
             ]
-            settings.chat_rate_limit_qpm = rounds * 4 + 1
-            with database(write=True) as db:
-                for _ in range(settings.chat_rate_limit_qpm):
-                    admit(db, "hr")
+            quota_day = prime_quota(rounds)
             measuring = True
             start = perf_counter()
             with ThreadPoolExecutor(workers) as pool:
                 results = list(pool.map(lambda args: request(*args), cases))
             elapsed = perf_counter() - start
             measuring = False
+            if int(time() // 86400) != quota_day:
+                raise SystemExit("Daily quota reset at UTC midnight. Discard this run and repeat.")
     finally:
         engine.dispose()
 

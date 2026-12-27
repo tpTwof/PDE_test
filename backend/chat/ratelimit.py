@@ -5,7 +5,7 @@ import logging
 import math
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Lock
 from typing import Literal
 from weakref import WeakKeyDictionary
@@ -95,22 +95,35 @@ def admit(db: Session, user_id: str) -> None:
                     buckets[user_id] = previous
 
 
-_audit: dict[tuple[str, str], deque[float]] = {}
+@dataclass
+class AuditWindow:
+    # Three timestamps suffice to detect the threshold, including suppressed events.
+    recent: deque[float] = field(default_factory=lambda: deque(maxlen=3))
+    next_frequent: float = 0.0
+
+    def record(self, now: float) -> int:
+        while self.recent and self.recent[0] + 60 <= now:
+            self.recent.popleft()
+        self.recent.append(now)
+        if len(self.recent) == 1:
+            return 1
+        if len(self.recent) == 3 and now >= self.next_frequent:
+            self.next_frequent = now + 60
+            return 3
+        return 0
+
+
+_audit: dict[tuple[str, str], AuditWindow] = {}
 
 
 def audit(user_id: str, request_id: str, kind: Literal["rate_limited", "unsupported"]) -> None:
-    # Each worker emits the first and third event per rolling minute. The first
-    # events also let the collector correlate low-volume traffic across workers.
-    now = time.monotonic()
+    # Emit the first event after a quiet minute and at most one threshold alert per minute.
+    key = (user_id, kind)
     with _lock:
-        recent = _audit.setdefault((user_id, kind), deque(maxlen=3))
-        while recent and recent[0] <= now - 60:
-            recent.popleft()
-        if len(recent) == 3:
-            return
-        recent.append(now)
-        count = len(recent)
-    if count in (1, 3):
+        if key not in _audit:
+            _audit[key] = AuditWindow()
+        count = _audit[key].record(time.monotonic())
+    if count:
         logger.warning(
             "chat_audit %s",
             json.dumps(

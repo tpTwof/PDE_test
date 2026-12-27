@@ -51,17 +51,19 @@ def run_index_job(job_id: str) -> IndexJob:
         job = repository.load_job_raw(job_id)
         if not job:
             raise
+        failure = exc if isinstance(exc, Failure) else Failure(503, "索引任务异常中断")
+        error = failure.response(job.request_id)
         failed = repository.fail_job(
             job_id,
-            "unavailable",
-            "索引任务异常中断",
-            is_retryable=True,
+            error.code,
+            error.message,
+            is_retryable=error.is_retryable,
             mark_version_failed=job.kind == "ingest",
         )
-        if job.kind == "ingest":
-            cleanup_upload(job_id, job.file_path)
         if not failed:
             raise
+        if job.kind == "ingest":
+            cleanup_upload(job_id, job.file_path)
         return failed
 
 
@@ -75,7 +77,6 @@ def _run_index_job(job_id: str) -> IndexJob:
 
     ctx = _check_actor_permission(job.actor_user_id, job.kb_id, job.request_id)
     if ctx is None:
-        cleanup_upload(job_id, job.file_path)
         failed = repository.fail_job(
             job_id,
             "forbidden",
@@ -83,10 +84,13 @@ def _run_index_job(job_id: str) -> IndexJob:
             mark_version_failed=(job.kind == "ingest"),
         )
         assert failed is not None
+        cleanup_upload(job_id, job.file_path)
         return failed
 
     if job.kind == "ingest":
-        return _run_ingest(job.job_id, job.file_path)
+        result = _run_ingest(job.job_id, job.file_path)
+        cleanup_upload(job_id, job.file_path)
+        return result
     if job.kind == "publish":
         return _run_publish(job.job_id, job.version_id, ctx)
 
@@ -150,47 +154,16 @@ def _run_publish(job_id: str, version_id: str, ctx: RequestContext) -> IndexJob:
 def _run_ingest(job_id: str, file_path: str | None) -> IndexJob:
     try:
         if not file_path or not Path(file_path).is_file():
-            failed = repository.fail_job(
-                job_id,
-                "invalid_request",
-                "上传文件不存在或已失效",
-                mark_version_failed=True,
-            )
-            assert failed is not None
-            return failed
+            raise Failure(422, "上传文件不存在或已失效")
         with Path(file_path).open("rb") as handle:
             fragments = list(parse_document(handle, DOCX))
-        if not fragments:
-            failed = repository.fail_job(
-                job_id,
-                "invalid_request",
-                "文档未解析出任何有效切片内容",
-                mark_version_failed=True,
-            )
-            assert failed is not None
-            return failed
-        return repository.complete_ingest_job(job_id, fragments)
-    except Failure as exc:
-        failed = repository.fail_job(
-            job_id,
-            exc.code,
-            exc.message,
-            is_retryable=exc.retryable,
-            mark_version_failed=True,
-        )
-        assert failed is not None
-        return failed
-    except Exception as exc:  # noqa: BLE001 - capture parser errors into failed job state
-        failed = repository.fail_job(
-            job_id,
-            "invalid_request",
-            f"文档解析失败：{type(exc).__name__}",
-            mark_version_failed=True,
-        )
-        assert failed is not None
-        return failed
-    finally:
-        cleanup_upload(job_id, file_path)
+    except Failure:
+        raise
+    except Exception as exc:
+        raise Failure(422, f"文档解析失败：{type(exc).__name__}") from exc
+    if not fragments:
+        raise Failure(422, "文档未解析出任何有效切片内容")
+    return repository.complete_ingest_job(job_id, fragments)
 
 
 class _Workers:

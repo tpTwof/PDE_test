@@ -124,9 +124,24 @@ def exercise(peer):
         db.flush()
         kb.mark_job_running(pending.job_id)
     with active_turn(turn):
-        subprocess.run(
-            [sys.executable, "-m", "tests.evaluation.postgres", "--peer"], check=True, timeout=60
-        )
+        locked = reserve("locked", "locked")
+        unlocked = reserve("unlocked", "unlocked")
+        with storage.database(write=True) as db:
+            for item in (locked, unlocked):
+                db.get(repo.Record, item.turn_id).lease_expires_at = 0
+        with storage.engine.begin() as conn:
+            conn.execute(
+                select(repo.Record).where(repo.Record.turn_id == locked.turn_id).with_for_update()
+            )
+            subprocess.run(
+                [sys.executable, "-m", "tests.evaluation.postgres", "--peer"],
+                check=True,
+                timeout=60,
+            )
+            with storage.database() as db:
+                assert db.get(repo.Record, locked.turn_id) is not None
+                assert db.get(repo.Thread, unlocked.conversation_id) is None
+        assert locked.conversation_id in [r.conversation_id for r in repo.recover()]
         other = reserve("other", "other")
         with storage.database(write=True) as db:
             old = leases.now_seconds(db) + 20
