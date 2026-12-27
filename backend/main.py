@@ -18,6 +18,7 @@ from backend.chat.nodes.answer import drain_memory_tasks
 from backend.conversation import router as conversation
 from backend.conversation import schema as turns
 from backend.conversation.service import Conversations
+from backend.core import timing
 from backend.core.config import ROOT
 from backend.core.database import engine, ensure_schema, exclusive_instance
 from backend.core.exceptions import Failure
@@ -26,6 +27,8 @@ from backend.infrastructure.checkpointer import open_checkpointer
 from backend.knowledge_base import router as knowledge_base
 from backend.knowledge_base import schema as evidence
 from backend.knowledge_base.ingestion.jobs import drain_index_jobs
+from backend.knowledge_base.retrieval.cache import token_cache
+from backend.knowledge_base.retrieval.rerank import reranker
 from backend.knowledge_base.service import initialize_knowledge_bases, recover_jobs
 
 
@@ -51,11 +54,15 @@ async def serving(app: FastAPI) -> AsyncIterator[None]:
     async with open_checkpointer(types) as saver:
         app.state.conversations = Conversations(build_graph(saver))
         await app.state.conversations.recover()
+        token_cache.invalidate()
+        reranker.start()
         try:
             yield
         finally:
             await drain_memory_tasks()
             await asyncio.to_thread(drain_index_jobs)
+            await asyncio.to_thread(reranker.close)
+            token_cache.invalidate()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -152,12 +159,21 @@ class RequestMiddleware:
 
         async def respond(message: Message) -> None:
             if message["type"] == "http.response.start":
+                if message["status"] >= 400:
+                    timing.update(status="rejected", http_status=message["status"])
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-ID"] = req.state.request_id
                 if req.url.path.startswith("/api/"):
                     headers["Cache-Control"] = "no-store"
             await send(message)
 
+        if req.method == "POST" and req.url.path == "/api/v1/turns":
+            with timing.timeline(req.state.request_id):
+                await self.dispatch(req, scope, receive, respond)
+        else:
+            await self.dispatch(req, scope, receive, respond)
+
+    async def dispatch(self, req, scope, receive, respond):
         try:
             if req.url.path.startswith("/api/"):
                 validate_request(req)

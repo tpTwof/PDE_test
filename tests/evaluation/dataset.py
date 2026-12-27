@@ -35,7 +35,10 @@ class EvaluationResult(Schema):
     is_intent_correct: bool
     is_routing_correct: bool
     has_hit_at_3: bool | None = None
+    has_hit_at_6: bool | None = None
     is_accepted: bool
+    failed_turn: PositiveInt | None = None
+    failure_type: str | None = None
     turn_latencies_ms: list[int] = Field(default_factory=list)
 
 

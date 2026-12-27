@@ -51,3 +51,68 @@ test("missing terminal event", async (t) =>
   assert.rejects(collect(t, start + part), /中断/));
 test("invalid part order", async (t) =>
   assert.rejects(collect(t, part + done), /格式/));
+const delta = (part_no, attempt, seq) =>
+  frame("delta", { part_no, attempt, seq, delta: "字" });
+test("interleaved streams reset only one answer, discard stale chunks", async (t) => {
+  const reset = frame("status", {
+    part_no: 1,
+    attempt: 2,
+    reset: true,
+    state: "retry",
+    label: "正在修正",
+  });
+  const events = await collect(
+    t,
+    start +
+      delta(2, 1, 1) +
+      delta(1, 1, 1) +
+      reset +
+      delta(1, 1, 2) +
+      delta(1, 2, 1) +
+      delta(1, 2, 1) +
+      part +
+      frame("part", { part_no: 2, text: "第二问" }) +
+      frame("done", { turn_id: "t", part_count: 2 }),
+  );
+  assert.deepEqual(
+    events
+      .filter((e) => e.event === "delta")
+      .map((e) => [e.data.part_no, e.data.attempt]),
+    [
+      [2, 1],
+      [1, 1],
+      [1, 2],
+    ],
+  );
+});
+test("reject missing delta", async (t) =>
+  assert.rejects(collect(t, start + delta(1, 1, 2) + part + done), /增量/));
+
+test("reject changing part count and non-positive sequence", async (t) => {
+  const progress = (part_count) =>
+    frame("status", { part_count, label: "检索" });
+  await t.test("count", async (sub) =>
+    assert.rejects(
+      collect(sub, start + progress(2) + progress(1) + part + done),
+      /分段/,
+    ),
+  );
+  await t.test("seq", async (sub) =>
+    assert.rejects(collect(sub, start + delta(1, 1, 0) + part + done), /增量/),
+  );
+});
+test("stop discards buffered events in the same read", async (t) => {
+  const ctrl = new AbortController();
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(start + delta(1, 1, 1) + part + done, {
+        headers: { "X-Request-ID": "r" },
+      }),
+  );
+  const events = createTurn({ question: "停止" }, "key", ctrl.signal);
+  assert.equal((await events.next()).value.event, "start");
+  ctrl.abort();
+  await assert.rejects(events.next(), { name: "AbortError" });
+});

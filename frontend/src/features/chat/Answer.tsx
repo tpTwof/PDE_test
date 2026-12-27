@@ -6,6 +6,11 @@ import { Dialog } from "../../components/Dialog";
 import { Mark } from "../../components/Mark";
 
 const DEGRADED_LABELS: Record<Types["AnswerPart"]["degraded"][number], string> = {
+  reranker_unavailable: "精排暂不可用，已使用融合排序",
+  reranker_failed: "精排异常，已使用融合排序",
+  reranker_timeout: "精排超时，已使用融合排序",
+  verification_failed: "回答未通过核验，展示原文",
+  verification_unavailable: "核验暂不可用，展示原文",
   embedding_disabled: "未启用向量检索（已回退关键词）",
   embedding_failed: "向量检索异常（已回退关键词）",
   index_unavailable: "向量索引未就绪（已回退关键词）",

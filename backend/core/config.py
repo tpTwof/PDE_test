@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_timeout: float = 30
     router_llm_enabled: bool = False
+    query_plan_mode: Literal["baseline", "contract", "compact"] = "baseline"
     router_llm_is_external: bool = True
     router_llm_base_url: str = "https://api.deepseek.com"
     router_llm_model: str = "deepseek-chat"
@@ -45,6 +46,30 @@ class Settings(BaseSettings):
     embedding_base_url: str = ""
     embedding_timeout: float = 30
     hf_endpoint: str = ""
+    bm25_cache_bytes: int = Field(64 * 1024**2, ge=0)
+    bm25_cache_entries: int = Field(5000, ge=0)
+    reranker_enabled: bool = False
+    reranker_model: str = "BAAI/bge-reranker-v2-m3-int8"
+    reranker_model_path: str = ""
+    reranker_top_n: int = Field(20, ge=6, le=40)
+    reranker_timeout: float = Field(2, gt=0)
+    reranker_threads: int = Field(4, ge=1, le=32)
+    reranker_batch_size: int = Field(4, gt=0)
+    reranker_max_concurrency: int = Field(1, gt=0)
+    parallel_retrieval: bool = False
+    retrieval_concurrency: int = Field(6, gt=0)
+    generation_concurrency: int = Field(4, gt=0)
+    generation_per_turn: int = Field(1, ge=1, le=2)
+    compact_answer_prompt: bool = False
+    compact_verifier_prompt: bool = False
+    deduplicate_evidence: bool = False
+    verifier_provider: Literal["local", "deepseek"] = "local"
+    verifier_model: str = ""
+    verifier_port: int = Field(11434, ge=1, le=65535)
+    verifier_timeout: float = Field(20, gt=0)
+    verifier_concurrency: int = Field(1, gt=0)
+    turn_timing_enabled: bool = False
+    stream_timeout: float = Field(15, gt=0)
 
 
 settings = Settings()

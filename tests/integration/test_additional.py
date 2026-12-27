@@ -54,6 +54,7 @@ def test_delete_blocks_retry(client: TestClient) -> None:
     assert client.post("/api/v1/turns", headers=headers, json=body).status_code == 404
 
 
+@pytest.mark.usefixtures("supported_facts")
 def test_model_boundaries_and_honest_refusal(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

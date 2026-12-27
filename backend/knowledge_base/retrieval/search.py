@@ -5,7 +5,10 @@ from langchain_core.retrievers import BaseRetriever
 from pydantic import Field
 from rank_bm25 import BM25Plus
 
-from ..schema import DocumentVersion, Evidence, RetrievalHit
+from backend.core import timing
+
+from ..schema import DocumentVersion, Evidence, RetrievalHit, RetrievalMetrics
+from .cache import token_cache
 
 
 def fuse_rankings(
@@ -116,14 +119,29 @@ class KeywordRetriever(BaseRetriever):
     titles: dict[str, str]
     sections: dict[str, str] = Field(default_factory=dict)
     top_k: int = 20
+    revisions: dict[str, int] = Field(default_factory=dict)
+    epoch: int = -1
+    metrics: RetrievalMetrics = Field(default_factory=RetrievalMetrics)
 
     def _get_relevant_documents(self, query: str) -> list[Document]:
-        corpus = [
-            tokens(f"{self.sections[r.evidence_id]} {r.original}")
-            if r.location.table_no is None and self.sections.get(r.evidence_id)
-            else tokens(r.original)
-            for r in self.rows
-        ]
+        corpus = []
+        with timing.span("tokenize"):
+            for row in self.rows:
+                section = self.sections.get(row.evidence_id)
+                text = (
+                    f"{section} {row.original}"
+                    if row.location.table_no is None and section
+                    else row.original
+                )
+                if row.version_id in self.revisions:
+                    words, hit = token_cache.get(
+                        row, self.revisions[row.version_id], text, self.epoch, tokens
+                    )
+                    self.metrics.bm25_cache_hits += int(hit)
+                    self.metrics.bm25_cache_misses += int(not hit)
+                else:
+                    words = tokens(text)
+                corpus.append(words)
         terms = tokens(re.sub(r"[A-Za-z]+-\d{4}-\d+|第\s*\d+\s*章|[Vv]\d+(?:\.\d+)?", "", query))
         if not terms:
             return []
@@ -146,18 +164,22 @@ class KeywordRetriever(BaseRetriever):
         if total_weight <= 0:
             return []
 
-        bm25 = BM25Plus(corpus)
-        doc_term_sets = [set(doc) for doc in corpus]
-        term_scores = {t: bm25.get_scores([t]) for t in unique_terms}
-        combined = [
-            sum(
-                weights[t] * float(term_scores[t][i]) for t in unique_terms if t in doc_term_sets[i]
+        with timing.span("bm25_build"):
+            bm25 = BM25Plus(corpus)
+        with timing.span("bm25_score"):
+            doc_term_sets = bm25.doc_freqs
+            term_scores = {t: bm25.get_scores([t]) for t in unique_terms}
+            combined = [
+                sum(
+                    weights[t] * float(term_scores[t][i])
+                    for t in unique_terms
+                    if t in doc_term_sets[i]
+                )
+                for i in range(len(self.rows))
+            ]
+            ranked = sorted(
+                range(len(combined)), key=lambda i: (-combined[i], self.rows[i].evidence_id)
             )
-            for i in range(len(self.rows))
-        ]
-        ranked = sorted(
-            range(len(combined)), key=lambda i: (-combined[i], self.rows[i].evidence_id)
-        )
         results: list[Document] = []
         for i in ranked:
             if re.match(r"^第\d+章\s", self.rows[i].original) or self.rows[i].original.startswith(

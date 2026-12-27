@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 
@@ -8,16 +9,19 @@ from openai import OpenAIError
 from pydantic import ValidationError
 
 from backend.auth.schema import RequestContext
-from backend.auth.service import recheck
+from backend.chat.access import recheck_turn
+from backend.core import timing
+from backend.core.config import settings
 from backend.infrastructure.llm import structured
 from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.schema import KnowledgeBaseEntry
 
-from ..prompts.templates import QUERY_PLAN
+from ..prompts.templates import plan_instruction
 from ..schema import (
     NON_RETRIEVAL_INTENTS,
     RETRIEVAL_INTENTS,
     ContextRelation,
+    PlannedSubquery,
     QueryConstraints,
     QueryPlanResult,
     Subquery,
@@ -31,6 +35,20 @@ logger = logging.getLogger(__name__)
 MAX_HISTORY_MESSAGES = 12
 MAX_UNARCHIVED_MESSAGES = 24
 MAX_HISTORY_MSG_CHARS = 400
+_PLAN_FIELDS = (
+    QueryPlanResult.model_fields.keys()
+    | PlannedSubquery.model_fields.keys()
+    | QueryConstraints.model_fields.keys()
+)
+
+
+def _plan_error_locations(exc: ValidationError):
+    # Unexpected property names may themselves contain arbitrary model output.
+    for error in exc.errors(include_input=False)[:8]:
+        path = tuple(
+            item if isinstance(item, int) or item in _PLAN_FIELDS else "?" for item in error["loc"]
+        )
+        yield path, error["type"]
 
 
 def trim_history_messages(
@@ -89,6 +107,11 @@ def _value_mentioned_in_text(field: str, value: object, raw_text: str) -> bool:
         m = re.search(r"(\d+)", text_val)
         return bool(m and re.search(rf"第\s*{re.escape(m[1])}\s*章", raw_text))
     text_val = str(value).strip().lower()
+    if field in {"document_no", "version"}:
+        return bool(
+            text_val
+            and re.search(rf"(?<![a-z0-9]){re.escape(text_val)}(?![a-z0-9]|\.\d)", raw_lower)
+        )
     return bool(text_val and text_val in raw_lower)
 
 
@@ -195,11 +218,15 @@ async def _plan_queries_with_llm(
 ) -> tuple[list[Subquery], ContextRelation]:
     valid_kb_ids = {base.kb_id for base in catalog}
     all_kb_ids = [base.kb_id for base in catalog]
-    payload = _build_plan_payload(
-        raw_text, catalog, memory_summary, recent_history, pending_clarifications
-    )
+    with timing.span("l2_prepare"):
+        mode = settings.query_plan_mode
+        instruction = plan_instruction(mode)
+        payload = _build_plan_payload(
+            raw_text, catalog, memory_summary, recent_history, pending_clarifications
+        )
     try:
-        plan = await structured(QueryPlanResult, QUERY_PLAN, payload)
+        with timing.span("l2_model", mode=mode, input_chars=len(payload) + len(instruction)):
+            plan = await structured(QueryPlanResult, instruction, payload)
     except (ValueError, OutputParserException, OpenAIError, TimeoutError) as exc:
         if isinstance(exc, ValidationError) and any(
             error["loc"] == ("subqueries",) and error["type"] == "too_long"
@@ -213,78 +240,104 @@ async def _plan_queries_with_llm(
                     clarify_prompt="请将问题拆分为每次最多三个子问，以便逐项回答。",
                 )
             ], "topic_shift" if force_topic_shift else "follow_up"
+        timing.mark("planning_fallback")
         logger.warning(
-            "query planning failed, falling back to direct retrieval: %s", type(exc).__name__
+            "query planning failed, falling back to direct retrieval: %s %s",
+            type(exc).__name__,
+            list(_plan_error_locations(exc)) if isinstance(exc, ValidationError) else [],
         )
-        return _fallback_subquery(raw_text, ctx, catalog), (
+        return await asyncio.to_thread(_fallback_subquery, raw_text, ctx, catalog), (
             "topic_shift" if force_topic_shift else "follow_up"
         )
 
-    relation: ContextRelation = plan.context_relation
-    if force_topic_shift and relation == "follow_up":
-        relation = "topic_shift"
+    with timing.span("l2_parse"):
+        relation: ContextRelation = plan.context_relation
+        if force_topic_shift and relation == "follow_up":
+            relation = "topic_shift"
 
-    subqueries: list[Subquery] = []
-    for idx, item in enumerate(plan.subqueries, 1):
-        if item.intent in NON_RETRIEVAL_INTENTS:
+        source = raw_text
+        if mode != "baseline" and relation == "follow_up":
+            source = "\n".join(
+                [
+                    raw_text,
+                    memory_summary,
+                    *_format_history_lines(recent_history),
+                    *(q.text for q in pending_clarifications),
+                ]
+            )
+        subqueries: list[Subquery] = []
+        for idx, item in enumerate(plan.subqueries, 1):
+            if item.intent in NON_RETRIEVAL_INTENTS:
+                subqueries.append(
+                    Subquery(
+                        part_no=idx,
+                        text=item.text.strip() or raw_text,
+                        intent=item.intent,
+                        kb_ids=[],
+                        constraints=QueryConstraints(),
+                    )
+                )
+                continue
+
+            if not set(item.kb_ids) <= valid_kb_ids:
+                subqueries.append(
+                    Subquery(
+                        part_no=idx,
+                        text=item.text,
+                        intent="unclear",
+                        kb_ids=[],
+                        constraints=QueryConstraints(),
+                        clarify_prompt="请确认你想查询的制度主题或文件编号。",
+                    )
+                )
+                continue
+
+            constraints = item.constraints
+            if mode != "baseline":
+                # Never turn invented filters into database predicates. Carry-over
+                # is allowed only from authorized history on a follow-up.
+                constraints = constraints.model_copy(
+                    update={
+                        field: None
+                        for field, value in constraints.model_dump(exclude_none=True).items()
+                        if not _value_mentioned_in_text(field, value, source)
+                    }
+                )
+            elif relation == "topic_shift":
+                for prior in previous_constraints:
+                    constraints = scrub_stale_constraints(constraints, prior, raw_text)
+
+            if constraints.document_no:
+                constraints = constraints.model_copy(
+                    update={"document_no": constraints.document_no.upper()}
+                )
+                kb_ids = await asyncio.to_thread(
+                    knowledge.bases_for_document, ctx, constraints.document_no
+                )
+            elif item.kb_ids:
+                kb_ids = list(dict.fromkeys(item.kb_ids))
+            elif item.intent in RETRIEVAL_INTENTS:
+                kb_ids = all_kb_ids
+            else:
+                kb_ids = []
+
             subqueries.append(
                 Subquery(
                     part_no=idx,
                     text=item.text.strip() or raw_text,
                     intent=item.intent,
-                    kb_ids=[],
-                    constraints=QueryConstraints(),
+                    kb_ids=kb_ids,
+                    constraints=constraints,
+                    clarify_prompt=item.clarify_prompt,
                 )
             )
-            continue
 
-        if not set(item.kb_ids) <= valid_kb_ids:
-            subqueries.append(
-                Subquery(
-                    part_no=idx,
-                    text=item.text,
-                    intent="unclear",
-                    kb_ids=[],
-                    constraints=QueryConstraints(),
-                    clarify_prompt="请确认你想查询的制度主题或文件编号。",
-                )
-            )
-            continue
+        if not subqueries:
+            return await asyncio.to_thread(_fallback_subquery, raw_text, ctx, catalog), relation
 
-        constraints = item.constraints
-        if relation == "topic_shift":
-            for prior in previous_constraints:
-                constraints = scrub_stale_constraints(constraints, prior, raw_text)
-
-        if constraints.document_no:
-            constraints = constraints.model_copy(
-                update={"document_no": constraints.document_no.upper()}
-            )
-            kb_ids = knowledge.bases_for_document(ctx, constraints.document_no)
-        elif item.kb_ids:
-            kb_ids = list(dict.fromkeys(item.kb_ids))
-        elif item.intent in RETRIEVAL_INTENTS:
-            kb_ids = all_kb_ids
-        else:
-            kb_ids = []
-
-        subqueries.append(
-            Subquery(
-                part_no=idx,
-                text=item.text.strip() or raw_text,
-                intent=item.intent,
-                kb_ids=kb_ids,
-                constraints=constraints,
-                clarify_prompt=item.clarify_prompt,
-            )
-        )
-
-    if not subqueries:
-        return _fallback_subquery(raw_text, ctx, catalog), relation
-
-    if all(q.intent in NON_RETRIEVAL_INTENTS for q in subqueries):
-        relation = "interlude"
-    return subqueries, relation
+        if all(q.intent in NON_RETRIEVAL_INTENTS for q in subqueries):
+            relation = "interlude"
+        return subqueries, relation
 
 
 def _extract_last_turn_brief(messages: list[BaseMessage]) -> str:
@@ -315,8 +368,9 @@ def _merge_active_constraints(
 
 async def analyze_intent(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
     ctx = runtime.context
-    recheck(ctx)
-    catalog = knowledge.list_visible_bases(ctx)
+    await asyncio.to_thread(recheck_turn, ctx)
+    with timing.span("catalog"):
+        catalog = await asyncio.to_thread(knowledge.list_visible_bases, ctx)
     raw_text = state["messages"][-1].text.strip()
     all_messages = list(state.get("messages", []))
     current_human_idx = max(len(all_messages) - 1, 0)
@@ -346,7 +400,10 @@ async def analyze_intent(state: ChatState, runtime: Runtime[RequestContext]) -> 
         active_constraints = []
 
     # L0: <1ms exact match for zero-ambiguity greetings/thanks/farewells
-    l0_intent = match_l0_greeting(raw_text, has_pending_clarification=bool(pending_clarifications))
+    with timing.span("l0"):
+        l0_intent = match_l0_greeting(
+            raw_text, has_pending_clarification=bool(pending_clarifications)
+        )
     if l0_intent is not None:
         return {
             "queries": [Subquery(part_no=1, text=raw_text, intent=l0_intent, kb_ids=[])],
@@ -371,12 +428,13 @@ async def analyze_intent(state: ChatState, runtime: Runtime[RequestContext]) -> 
     )
 
     # L1: Lightweight pre-router (only when enabled & no pending clarifications; strictly Fail-Open)
-    l1_result = await route_with_l1(
-        raw_text,
-        ctx,
-        has_pending_clarification=bool(pending_clarifications),
-        last_turn_brief=_extract_last_turn_brief(scoped_business_prior),
-    )
+    with timing.span("l1"):
+        l1_result = await route_with_l1(
+            raw_text,
+            ctx,
+            has_pending_clarification=bool(pending_clarifications),
+            last_turn_brief=_extract_last_turn_brief(scoped_business_prior),
+        )
     if l1_result is not None:
         return {
             "queries": [Subquery(part_no=1, text=raw_text, intent=l1_result.intent, kb_ids=[])],
@@ -400,6 +458,8 @@ async def analyze_intent(state: ChatState, runtime: Runtime[RequestContext]) -> 
         recent_history = trim_history_messages(
             scoped_business_prior[summarized_count:], max_messages=MAX_UNARCHIVED_MESSAGES
         )
+        # L1 may have waited on a model since the initial authorization.
+        await asyncio.to_thread(recheck_turn, ctx)
         queries, relation = await _plan_queries_with_llm(
             raw_text,
             ctx,
@@ -411,7 +471,7 @@ async def analyze_intent(state: ChatState, runtime: Runtime[RequestContext]) -> 
             force_topic_shift=permission_downgraded,
         )
     else:
-        queries = _fallback_subquery(raw_text, ctx, catalog)
+        queries = await asyncio.to_thread(_fallback_subquery, raw_text, ctx, catalog)
         relation = "topic_shift" if permission_downgraded else "follow_up"
 
     if relation == "topic_shift":

@@ -1,7 +1,9 @@
 import { clearSubmittedDraft, restoreDraft } from "./requests.ts";
-import { useEffect, useRef, useState } from "react";
+import { turnTiming } from "./timing.ts";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import * as api from "../../api/client";
 import { createTurn } from "../../api/stream";
+import type { ProgressLog } from "./Progress";
 type T = api.Types;
 type Retry = { request: T["ChatRequest"]; key: string };
 
@@ -12,11 +14,28 @@ export function useChat() {
     [turns, setTurns] = useState<T["Turn"][]>([]);
   const [error, setError] = useState(""),
     [retry, setRetry] = useState<Retry>();
-  const [verified, setVerified] = useState<T["AnswerPart"][]>([]);
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [progress, setProgress] = useState<ProgressLog>();
+  const [logs, setLogs] = useState<Record<string, ProgressLog>>({});
   const [pending, setPending] = useState(""),
     [loading, setLoading] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const [input, setInput] = useState("");
+  const timing = useRef<ReturnType<typeof turnTiming> | undefined>(undefined);
+  const finishTiming = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!pending && finishTiming.current) {
+      requestAnimationFrame(finishTiming.current);
+      finishTiming.current = undefined;
+    }
+    const clock = timing.current;
+    if (!pending || !clock) return;
+    const count = progress?.steps.find((s) => s.part_count)?.part_count ?? 1;
+    const id = requestAnimationFrame(() => {
+      if (!document.hidden) clock.paint(drafts, count);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [pending, drafts, progress]);
   function fail(e: unknown) {
     setError(e instanceof api.ApiError ? e.message : "连接中断，请稍后重试");
   }
@@ -37,6 +56,7 @@ export function useChat() {
     if (loading || pending) return;
     setCid(id);
     setTurns([]);
+    setLogs({});
     setInput("");
     setError("");
     setRetry(undefined);
@@ -67,6 +87,13 @@ export function useChat() {
     };
     const abort = new AbortController();
     controller.current = abort;
+    let log: ProgressLog = { started: performance.now(), steps: [] };
+    const clock = (timing.current =
+      new URLSearchParams(location.search).get("timing") === "1"
+        ? turnTiming(log.started)
+        : undefined);
+    let completed: T["Turn"] | undefined;
+    setProgress(log);
     setPending(question);
     setInput((draft) => clearSubmittedDraft(draft, question));
     setError("");
@@ -74,6 +101,11 @@ export function useChat() {
     let start: T["TurnStartedEvent"] | undefined;
     const parts: T["AnswerPart"][] = [];
     function add(turn: T["Turn"]) {
+      completed = turn;
+      if (log.steps.length) {
+        const finished = { ...log, elapsed: performance.now() - log.started };
+        setLogs((old) => ({ ...old, [turn.turn_id]: finished }));
+      }
       setCid(turn.conversation_id);
       setTurns((old) =>
         old.some((item) => item.turn_id === turn.turn_id)
@@ -81,17 +113,38 @@ export function useChat() {
           : [...old, turn],
       );
     }
+    let receivedDone = false;
     try {
-      for await (const frame of createTurn(request, key, abort.signal)) {
+      for await (const frame of createTurn(request, key, abort.signal, clock)) {
         switch (frame.event) {
           case "start":
             start = frame.data;
             break;
+          case "status": {
+            const step = frame.data;
+            log = { ...log, steps: [...log.steps, step] };
+            setProgress(log);
+            if (step.reset && step.part_no)
+              setDrafts((old) => ({ ...old, [step.part_no!]: "" }));
+            break;
+          }
+          case "delta": {
+            const { part_no, delta } = frame.data;
+            setDrafts((old) => ({
+              ...old,
+              [part_no]: (old[part_no] ?? "") + delta,
+            }));
+            break;
+          }
           case "part":
             parts.push(frame.data);
-            setVerified([...parts]);
+            setDrafts((old) => ({
+              ...old,
+              [frame.data.part_no]: frame.data.text,
+            }));
             break;
           case "done":
+            receivedDone = true;
             add({
               question,
               conversation_id: start!.conversation_id,
@@ -108,12 +161,39 @@ export function useChat() {
         }
       }
     } catch (e) {
+      setDrafts({});
       if (start) {
-        try {
-          add(await api.getTurn(start.turn_id));
-          return;
-        } catch {
-          /* 未提交的轮次没有可恢复结果。 */
+        setProgress({
+          ...log,
+          steps: [
+            ...log.steps,
+            {
+              label: "正在确认提交结果",
+              stage: "committing",
+              state: "running",
+              attempt: 1,
+              reset: false,
+            },
+          ],
+        });
+        for (const delay of [0, 150, 350, 750, 1500]) {
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          try {
+            add(await api.getTurn(start.turn_id));
+            return;
+          } catch (recovery) {
+            if (recovery instanceof api.ApiError) {
+              if (recovery.status === 404) break;
+              if (recovery.status === 401 || recovery.status === 403) {
+                fail(recovery);
+                return;
+              }
+              if (recovery.status === 409 && delay < 1500) continue;
+            }
+            setError("提交结果待确认，请刷新会话或使用原请求重试");
+            setRetry({ request, key });
+            return;
+          }
         }
       }
       if (abort.signal.aborted) {
@@ -126,14 +206,34 @@ export function useChat() {
         else setInput((draft) => restoreDraft(draft, question));
       }
     } finally {
+      if (clock) {
+        timing.current = undefined;
+        const outcome = completed
+          ? receivedDone
+            ? "done"
+            : "recovered"
+          : abort.signal.aborted
+            ? "cancelled"
+            : "failed";
+        finishTiming.current = () => {
+          const detail = clock.finish(
+            outcome,
+            document.hidden ? [] : (completed?.parts ?? []),
+          );
+          window.dispatchEvent(new CustomEvent("turn-timing", { detail }));
+        };
+      }
       controller.current = null;
       setPending("");
-      setVerified([]);
+      setProgress(undefined);
+      setDrafts({});
       void refresh();
     }
   }
   return {
-    verified,
+    progress,
+    logs,
+    drafts,
     history,
     cursor,
     refresh,

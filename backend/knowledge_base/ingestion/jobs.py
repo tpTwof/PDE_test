@@ -136,7 +136,11 @@ def _run_publish(job_id: str, version_id: str, ctx: RequestContext) -> IndexJob:
                 assert failed is not None
                 return failed
 
+    from ..retrieval.cache import token_cache
+
     result, retired_old_id = repository.activate_version(job_id)
+    if result.state == "succeeded":
+        token_cache.invalidate(version_id, retired_old_id)
     if retired_old_id:
         vector_store.delete_version(retired_old_id)
     return result

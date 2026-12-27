@@ -1,9 +1,13 @@
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context
 from hashlib import sha256
+from threading import BoundedSemaphore
 from typing import Literal
 
 from backend.auth.schema import RequestContext
 from backend.chat.schema import Subquery
+from backend.core import timing
 from backend.core.config import settings
 from backend.core.exceptions import Failure
 from backend.core.schema import new_id
@@ -15,6 +19,8 @@ from .ingestion.embed import extract_section_map
 from .ingestion.jobs import enqueue_job
 from .ingestion.parsers import DOCX
 from .policy import BASES
+from .retrieval.cache import token_cache
+from .retrieval.rerank import reranker
 from .retrieval.search import KeywordRetriever, fuse_rankings, matches_title, narrow_documents
 from .schema import (
     AccessPurpose,
@@ -94,29 +100,94 @@ def read_evidence(context: RequestContext, ref: EvidenceRef) -> tuple[DocumentVe
     return repository.load_evidence(context, ref)
 
 
+def _vector_hits(context, query, version_ids, allowed_ids):
+    # Non-exact semantic-eligible retrieval: run authorized vector channel and RRF fusion.
+    degraded: list[Degradation] = []
+    vector_hits: list[RetrievalHit] = []
+    vector_ok = False
+    provider = get_embedding_provider()
+    if provider is None or (
+        provider.is_external
+        and (
+            not context.can_send_query_externally
+            or not repository.all_embeddable(context, version_ids)
+        )
+    ):
+        degraded.append("embedding_disabled")
+    elif not vector_store.has_all_versions(version_ids, provider.model_name):
+        degraded.append("index_unavailable")
+    else:
+        try:
+            with timing.span("embedding"):
+                q_vec = provider.embed_query(query.text)
+            with timing.span("vector_search"):
+                raw = vector_store.search(
+                    q_vec,
+                    version_ids,
+                    provider.model_name,
+                    top_k=20,
+                    allowed_evidence_ids=allowed_ids,
+                )
+            vector_hits = [
+                RetrievalHit(evidence_id=eid, version_id=vid, vector_rank=rank)
+                for rank, (eid, vid, _score) in enumerate(raw, 1)
+            ]
+            vector_ok = True
+        except Exception as exc:  # noqa: BLE001 - graceful fallback to local BM25
+            logger.warning("vector retrieval failed: %s", type(exc).__name__)
+            degraded.append("embedding_failed")
+
+    return vector_ok, vector_hits, degraded
+
+
+# At most one extra compute thread per active retrieval. Never queue a waiting subquestion.
+_keyword_slots = BoundedSemaphore(settings.retrieval_concurrency)
+
+
+def _hybrid_channels(keyword, vector):
+    if not settings.parallel_retrieval or not _keyword_slots.acquire(blocking=False):
+        timing.mark("channels_serial")
+        return keyword(), vector()
+    try:
+        # Keep all storage and provider access on this thread. The worker sees only
+        # detached evidence, and exits before we release its slot even on failure.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            timing.mark("channels_parallel")
+            job = pool.submit(Context().run, timing.timed_worker(keyword))
+            result = vector()
+            return job.result(), result
+    finally:
+        _keyword_slots.release()
+
+
 def retrieve_evidence(
     context: RequestContext,
     query: Subquery,
     *,
-    channel: Literal["auto", "keyword", "vector", "hybrid"] = "auto",
+    channel: Literal["auto", "keyword", "vector", "hybrid", "rrf"] = "auto",
+    on_rerank=None,
 ) -> RetrievalResult:
+    epoch, _, _ = token_cache.snapshot()
     c = query.constraints
-    visible = repository.visible_documents(context)
-    docs = [
-        d
-        for d in narrow_documents(visible, query.text)
-        if d.kb_id in query.kb_ids
-        and all(
-            v is None or getattr(d, k) == v
-            for k, v in [
-                ("document_no", c.document_no),
-                ("factory", c.factory),
-                ("version", c.version),
-            ]
-        )
-    ]
-    by_id = {d.version_id: d for d in docs}
-    rows = repository.find_fragments(list(by_id), c.chapter, c.table_no, c.row_no, c.stage)
+    with timing.span("authorization"):
+        visible = repository.visible_documents(context)
+        docs = [
+            d
+            for d in narrow_documents(visible, query.text)
+            if d.kb_id in query.kb_ids
+            and all(
+                v is None or getattr(d, k) == v
+                for k, v in [
+                    ("document_no", c.document_no),
+                    ("factory", c.factory),
+                    ("version", c.version),
+                ]
+            )
+        ]
+        by_id = {d.version_id: d for d in docs}
+    with timing.span("fragment_load"):
+        rows = repository.find_fragments(list(by_id), c.chapter, c.table_no, c.row_no, c.stage)
+    timing.mark("fragments", count=len(rows))
     is_exact = any([c.document_no, c.table_no, c.row_no, c.chapter])
     if not rows:
         return RetrievalResult(mode="exact" if is_exact else "keyword")
@@ -124,9 +195,34 @@ def retrieve_evidence(
     row_map = {r.evidence_id: r for r in rows}
     sections = extract_section_map(rows)
     retriever = KeywordRetriever(
-        rows=rows, titles={k: d.title for k, d in by_id.items()}, sections=sections
+        rows=rows,
+        titles={k: d.title for k, d in by_id.items()},
+        sections=sections,
+        epoch=epoch,
+        revisions={k: d.revision for k, d in by_id.items()},
     )
-    kw_ranked = [rows[x.metadata["index"]] for x in retriever.invoke(query.text)]
+
+    def keyword():
+        with timing.span("bm25"):
+            return [rows[x.metadata["index"]] for x in retriever.invoke(query.text)]
+
+    def vector():
+        return _vector_hits(context, query, list(by_id), set(row_map))
+
+    if is_exact or channel == "keyword":
+        kw_ranked = keyword()
+    elif channel == "vector":
+        kw_ranked = []
+        vector_ok, vector_hits, degraded = vector()
+    else:
+        kw_ranked, (vector_ok, vector_hits, degraded) = _hybrid_channels(keyword, vector)
+
+    def result(**fields):
+        positions = {row.evidence_id: i for i, row in enumerate(fields.get("evidence", []), 1)}
+        for hit in fields.get("hits", []):
+            hit.selected_rank = positions.get(hit.evidence_id)
+        return RetrievalResult(metrics=retriever.metrics, **fields)
+
     if not kw_ranked and is_exact and (c.table_no or c.row_no):
         kw_ranked = rows
     keyword_hits = [
@@ -144,47 +240,12 @@ def retrieve_evidence(
             )
             for r in selected
         ]
-        return RetrievalResult(
+        return result(
             mode="exact" if is_exact else "keyword",
             evidence=selected,
             refs=refs,
             hits=keyword_hits,
         )
-
-    # Non-exact semantic-eligible retrieval: run authorized vector channel and RRF fusion.
-    degraded: list[Degradation] = []
-    vector_hits: list[RetrievalHit] = []
-    vector_ok = False
-    provider = get_embedding_provider()
-    version_ids = list(by_id)
-    if provider is None or (
-        provider.is_external
-        and (
-            not context.can_send_query_externally
-            or not repository.all_embeddable(context, version_ids)
-        )
-    ):
-        degraded.append("embedding_disabled")
-    elif not vector_store.has_all_versions(version_ids, provider.model_name):
-        degraded.append("index_unavailable")
-    else:
-        try:
-            q_vec = provider.embed_query(query.text)
-            raw = vector_store.search(
-                q_vec,
-                version_ids,
-                provider.model_name,
-                top_k=20,
-                allowed_evidence_ids=set(row_map),
-            )
-            vector_hits = [
-                RetrievalHit(evidence_id=eid, version_id=vid, vector_rank=rank)
-                for rank, (eid, vid, _score) in enumerate(raw, 1)
-            ]
-            vector_ok = True
-        except Exception as exc:  # noqa: BLE001 - graceful fallback to local BM25
-            logger.warning("vector retrieval failed: %s", type(exc).__name__)
-            degraded.append("embedding_failed")
 
     if channel == "vector":
         if vector_ok:
@@ -197,14 +258,21 @@ def retrieve_evidence(
                 )
                 for r in selected
             ]
-            return RetrievalResult(
+            return result(
                 mode="hybrid", evidence=selected, refs=refs, hits=vector_hits, degraded=degraded
             )
-        return RetrievalResult(mode="none", degraded=degraded)
+        return result(mode="none", degraded=degraded)
 
     if vector_ok:
-        fused = fuse_rankings(keyword_hits, vector_hits)
-        selected = rows if c.stage else [row_map[h.evidence_id] for h in fused[:6]]
+        with timing.span("fusion"):
+            fused = fuse_rankings(keyword_hits, vector_hits)
+        ranked = fused
+        if not c.stage and channel != "rrf" and fused:
+            if settings.reranker_enabled and on_rerank:
+                on_rerank()
+            with timing.span("rerank"):
+                ranked = reranker.rank(query.text, fused, row_map, retriever.metrics, degraded)
+        selected = rows if c.stage else [row_map[h.evidence_id] for h in ranked[:6]]
         refs = [
             EvidenceRef(
                 evidence_id=r.evidence_id,
@@ -213,9 +281,7 @@ def retrieve_evidence(
             )
             for r in selected
         ]
-        return RetrievalResult(
-            mode="hybrid", evidence=selected, refs=refs, hits=fused, degraded=degraded
-        )
+        return result(mode="hybrid", evidence=selected, refs=refs, hits=fused, degraded=degraded)
 
     # Fallback to local keyword retrieval when vector channel is disabled/unavailable/failed.
     selected = rows if c.stage else kw_ranked[:10]
@@ -227,7 +293,7 @@ def retrieve_evidence(
         )
         for r in selected
     ]
-    return RetrievalResult(
+    return result(
         mode="keyword", evidence=selected, refs=refs, hits=keyword_hits, degraded=degraded
     )
 
@@ -333,7 +399,9 @@ def ingest_document(
 def replace_policy(
     context: RequestContext, version_id: str, revision: int, policy: DocumentPolicy
 ) -> DocumentVersionResponse:
-    return repository.replace_policy(context, version_id, revision, policy)
+    updated = repository.replace_policy(context, version_id, revision, policy)
+    token_cache.invalidate(version_id)
+    return updated
 
 
 def publish_version(
@@ -347,6 +415,7 @@ def publish_version(
 
 def retire_version(context: RequestContext, version_id: str, revision: int) -> None:
     repository.retire_version(context, version_id, revision)
+    token_cache.invalidate(version_id)
     vector_store.delete_version(version_id)
 
 

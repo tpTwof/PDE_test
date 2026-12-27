@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import {
+  Copy,
   Activity,
   ArrowDown,
   ArrowUp,
@@ -28,6 +29,7 @@ import { Mark, Brand } from "../../components/Mark";
 import { Dialog } from "../../components/Dialog";
 import AdminPanel, { formatRoles } from "../auth/AdminPanel";
 import KnowledgePanel from "../knowledge/KnowledgePanel";
+import { Progress } from "./Progress";
 import { Answer } from "./Answer";
 import { useChat } from "./useChat";
 type T = api.Types;
@@ -85,7 +87,10 @@ export default function Chat({
     turnId: string;
     rating: T["SubmitFeedbackRequest"]["rating"];
   }>();
-  const [ratedTurns, setRatedTurns] = useState<Record<string, "helpful" | "unhelpful">>({});
+  const [ratedTurns, setRatedTurns] = useState<
+    Record<string, "helpful" | "unhelpful">
+  >({});
+  const [copied, setCopied] = useState("");
   const [saving, setSaving] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const quickRef = useRef<HTMLDivElement>(null);
@@ -101,7 +106,10 @@ export default function Chat({
     setSaving(true);
     try {
       const trimmed = comment?.trim();
-      await api.submitFeedback(turnId, trimmed ? { rating, comment: trimmed } : { rating });
+      await api.submitFeedback(
+        turnId,
+        trimmed ? { rating, comment: trimmed } : { rating },
+      );
       setRatedTurns((prev) => ({ ...prev, [turnId]: rating }));
       setFeedbackDraft(undefined);
     } catch (e) {
@@ -155,7 +163,10 @@ export default function Chat({
   useEffect(() => {
     scrollToBottom(turns.length > 0 && !!pending);
     if (!busy && window.innerWidth > 760) area.current?.focus();
-  }, [turns, pending, loading, chat.verified]);
+  }, [turns, pending, loading]);
+  useEffect(() => {
+    if (pending && !showScrollBottom) scrollToBottom(false);
+  }, [chat.drafts]);
   useEffect(() => {
     const el = area.current!;
     el.style.height = "auto";
@@ -448,6 +459,9 @@ export default function Chat({
                   {turns.map((t, i) => (
                     <article key={t.turn_id}>
                       <div className="question">{t.question}</div>
+                      {chat.logs[t.turn_id] && (
+                        <Progress log={chat.logs[t.turn_id]} parts={t.parts} />
+                      )}
                       <div className="answerStack">
                         {t.parts.map((p) => (
                           <Answer
@@ -459,6 +473,35 @@ export default function Chat({
                         ))}
                       </div>
                       <div className="traceBar">
+                        <button
+                          className="traceBtn"
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(
+                                t.parts.map((p) => p.text).join("\n\n"),
+                              );
+                              setCopied(t.turn_id);
+                              setTimeout(
+                                () =>
+                                  setCopied((old) =>
+                                    old === t.turn_id ? "" : old,
+                                  ),
+                                1800,
+                              );
+                            } catch {
+                              chat.fail(
+                                new api.ApiError(
+                                  400,
+                                  "复制失败，请手动选择正文",
+                                ),
+                              );
+                            }
+                          }}
+                        >
+                          <Copy size={13} />
+                          {copied === t.turn_id ? "已复制" : "复制"}
+                        </button>
                         <button
                           type="button"
                           className={`traceBtn${ratedTurns[t.turn_id] === "helpful" ? " active" : ""}`}
@@ -513,26 +556,29 @@ export default function Chat({
                   {pending && (
                     <article>
                       <div className="question">{pending}</div>
-                      {chat.verified.length ? (
-                        <div className="answerStack">
-                          {chat.verified.map((p) => (
-                            <Answer
-                              part={p}
-                              key={p.part_no}
-                              active={false}
-                              ask={ask}
-                            />
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="answer waiting">
-                          <Mark size={30} />
-                          <span className="waitingLabel">
-                            正在核对资料
-                            <span className="pulseDot" aria-hidden="true" />
-                          </span>
-                        </div>
-                      )}
+                      {chat.progress && <Progress log={chat.progress} />}
+                      <div className="answerStack">
+                        {Array.from(
+                          {
+                            length:
+                              chat.progress?.steps.find((s) => s.part_count)
+                                ?.part_count ?? 1,
+                          },
+                          (_, i) => i + 1,
+                        ).map((number) => (
+                          <div key={number} className="answer">
+                            <Mark size={30} />
+                            <div className="text">
+                              {chat.drafts[number] ||
+                                (chat.progress?.steps.some(
+                                  (s) => (s.part_count ?? 0) > 1,
+                                )
+                                  ? "子问 " + number + " · 处理中"
+                                  : "")}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </article>
                   )}
                   <div ref={end} />
@@ -630,17 +676,27 @@ export default function Chat({
           onSelfUpdated={onRefreshUser}
         />
       )}
-      {kbOpen && canMaintain && <KnowledgePanel onClose={() => setKbOpen(false)} />}
+      {kbOpen && canMaintain && (
+        <KnowledgePanel onClose={() => setKbOpen(false)} />
+      )}
       {feedbackDraft && (
         <Dialog
-          title={feedbackDraft.rating === "helpful" ? "评价：有帮助" : "评价：无帮助"}
+          title={
+            feedbackDraft.rating === "helpful" ? "评价：有帮助" : "评价：无帮助"
+          }
           close={() => setFeedbackDraft(undefined)}
         >
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const comment = String(new FormData(e.currentTarget).get("comment") ?? "");
-              void sendFeedback(feedbackDraft.turnId, feedbackDraft.rating, comment);
+              const comment = String(
+                new FormData(e.currentTarget).get("comment") ?? "",
+              );
+              void sendFeedback(
+                feedbackDraft.turnId,
+                feedbackDraft.rating,
+                comment,
+              );
             }}
           >
             <label htmlFor="fb-comment">补充说明（可选，最多 500 字）</label>
@@ -674,7 +730,21 @@ export default function Chat({
                   <span className="badge neutral">
                     知识库：{part.kb_ids.join(", ") || "无"}
                   </span>
-                  <span className="badge neutral">耗时：{part.elapsed_ms} ms</span>
+                  <span className="badge neutral">
+                    检索耗时：{part.elapsed_ms} ms
+                  </span>
+                  {part.rerank_status === "ok" && (
+                    <span className="badge neutral">
+                      精排 {part.rerank_candidate_count} 条 ·{" "}
+                      {part.rerank_elapsed_ms} ms
+                    </span>
+                  )}
+                  {!!part.verification_elapsed_ms && (
+                    <span className="badge neutral">
+                      核验 {part.verification_elapsed_ms} ms · 重试{" "}
+                      {part.retry_count} 次
+                    </span>
+                  )}
                 </div>
                 {part.hits.length ? (
                   <div className="traceTableWrap">
@@ -685,6 +755,8 @@ export default function Chat({
                           <th className="num">关键词</th>
                           <th className="num">向量</th>
                           <th className="num">融合</th>
+                          <th className="num">精排</th>
+                          <th className="num">入选</th>
                           <th className="center">引用</th>
                         </tr>
                       </thead>
@@ -695,6 +767,8 @@ export default function Chat({
                             <td className="num">{h.keyword_rank ?? "-"}</td>
                             <td className="num">{h.vector_rank ?? "-"}</td>
                             <td className="num">{h.fused_rank ?? "-"}</td>
+                            <td className="num">{h.rerank_rank ?? "-"}</td>
+                            <td className="num">{h.selected_rank ?? "-"}</td>
                             <td className="center">
                               {h.is_cited ? (
                                 <span className="badge success">已引用</span>

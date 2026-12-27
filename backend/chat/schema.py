@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from pydantic import Field, PositiveInt, StringConstraints, field_validator
 
 from backend.core.schema import ID, Schema
-from backend.knowledge_base.schema import EvidenceRef, RetrievalHit
+from backend.knowledge_base.schema import EvidenceRef, RetrievalHit, RetrievalMetrics
 
 Intent = Literal[
     "lookup",
@@ -81,7 +81,10 @@ class EvidenceDecision(Schema):
     prompt: str | None = None
 
 
-class AnswerPartTrace(Schema):
+class AnswerPartTrace(RetrievalMetrics):
+    verification_status: str = "skipped"
+    verification_elapsed_ms: int = 0
+    retry_count: int = 0
     part_no: PositiveInt = 1
     kb_ids: list[ID]
     intent: Intent
@@ -108,9 +111,9 @@ class QueryPlanResult(Schema):
 
 
 class RagAnswerResult(Schema):
-    answerable: bool
+    answerable: bool = Field(strict=True)
     answer: str = Field(min_length=1, max_length=4000)
-    cited_indices: list[PositiveInt] = Field(default_factory=list)
+    cited_indices: list[Annotated[int, Field(gt=0, strict=True)]]
 
 
 class MemorySummaryResult(Schema):

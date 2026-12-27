@@ -2,42 +2,16 @@
 
 import asyncio
 import json
-import socket
 import threading
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 
 import httpx
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 
 from backend.chat import service
 from backend.core.schema import new_id
 from backend.main import app, serving
-
-
-@contextmanager
-def serve() -> Iterator[str]:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        previous = app.state.conversations
-        server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="error", ws="none"))
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-        try:
-            for _ in range(250):
-                if server.started:
-                    break
-                time.sleep(0.02)
-            assert server.started
-            yield url
-        finally:
-            server.should_exit = True
-            thread.join(5)
-            app.state.conversations = previous
+from tests.evaluation.network import serve
 
 
 def test_disconnect(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,3 +78,70 @@ def test_persistent_saver(
             assert "3工作日" in r.text
     finally:
         app.state.conversations = previous
+
+
+def test_disconnect_verification_then_recover_committed_turn(client, enable_mock_llm, monkeypatch):
+    import time
+
+    from backend.chat.nodes import answer
+
+    monkeypatch.setattr(app.router, "lifespan_context", serving)
+    entered, closed = threading.Event(), threading.Event()
+    calls = []
+
+    async def stream(schema, instruction, payload, send):
+        calls.append(True)
+        await send("申请时限")
+        return schema(answerable=True, answer="申请时限", cited_indices=[1])
+
+    async def verify(*args, **kwargs):
+        entered.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(answer, "stream_structured", stream)
+    path = "/api/v1/turns"
+    body = {"question": "报销指引表1申请时限"}
+    with (
+        serve() as url,
+        httpx.Client(
+            base_url=url,
+            cookies={"sid": client.cookies["sid"]},
+            headers={"Origin": url, "X-Chat-Stream-Version": "2", "Idempotency-Key": new_id()},
+            timeout=6,
+            trust_env=False,
+        ) as net,
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(answer, "verify", verify)
+            with net.stream("POST", path, json=body) as response:
+                lines = response.iter_lines()
+                assert next(lines) == "event: start"
+                cancelled_id = json.loads(next(lines)[6:])["turn_id"]
+                assert entered.wait(4)
+            assert closed.wait(3)
+            for _ in range(40):
+                if net.get(f"{path}/{cancelled_id}").status_code == 404:
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("Cancelled turn still reserved")
+        # Cut the new stream at the first formal part rather than reading done.
+        with net.stream("POST", path, json=body) as response:
+            lines = response.iter_lines()
+            assert next(lines) == "event: start"
+            turn_id = json.loads(next(lines)[6:])["turn_id"]
+            for line in lines:
+                if line == "event: part":
+                    part = json.loads(next(lines)[6:])
+                    break
+            else:
+                pytest.fail("No committed part")
+        assert part["status"] == "answered"
+        assert net.get(f"{path}/{turn_id}").json()["parts"] == [part]
+        replay = net.post(path, json=body)
+        assert "event: done" in replay.text and "event: delta" not in replay.text
+        assert json.loads(replay.text.splitlines()[1][6:])["turn_id"] == turn_id
+        assert len(calls) == 2

@@ -246,6 +246,12 @@
                   },
                   "error": {
                     "$ref": "#/components/schemas/ErrorResponse"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/TurnStatusEvent"
+                  },
+                  "delta": {
+                    "$ref": "#/components/schemas/TurnDeltaEvent"
                   }
                 }
               }
@@ -289,6 +295,19 @@
             },
             "required": true,
             "in": "header"
+          },
+          {
+            "name": "X-Chat-Stream-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "2"
+              ]
+            },
+            "description": "默认 1，版本 2 启用 status 和 delta"
           }
         ],
         "requestBody": {
@@ -3052,7 +3071,12 @@
                 "embedding_failed",
                 "generation_disabled",
                 "generation_failed",
-                "index_unavailable"
+                "index_unavailable",
+                "reranker_unavailable",
+                "reranker_timeout",
+                "reranker_failed",
+                "verification_failed",
+                "verification_unavailable"
               ]
             },
             "minItems": 0
@@ -3272,6 +3296,14 @@
           },
           "is_cited": {
             "type": "boolean"
+          },
+          "rerank_rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "selected_rank": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": [
@@ -3322,6 +3354,36 @@
             "minItems": 0
           },
           "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rerank_status": {
+            "type": "string"
+          },
+          "rerank_elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rerank_candidate_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bm25_cache_hits": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bm25_cache_misses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verification_status": {
+            "type": "string"
+          },
+          "verification_elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retry_count": {
             "type": "integer",
             "minimum": 0
           }
@@ -4502,6 +4564,90 @@
             ]
           }
         }
+      },
+      "TurnStatusEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "routing",
+              "retrieving",
+              "reranking",
+              "generating",
+              "checking",
+              "verifying",
+              "committing"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "retry",
+              "fallback",
+              "refused"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "part_count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "part_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "state",
+          "label",
+          "attempt",
+          "reset"
+        ]
+      },
+      "TurnDeltaEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "part_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "delta": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "part_no",
+          "attempt",
+          "seq",
+          "delta"
+        ]
       }
     },
     "securitySchemes": {

@@ -1,0 +1,9 @@
+{"question": "凭证保留多久？", "answer": "凭证保留七年。", "evidence": ["原始凭证须留存七年。"], "expected": "supported"}
+{"question": "活动如何审核？", "answer": "由会计复核，三个工作日内办结。", "evidence": ["由会计复核，自收件起三个工作日内办结。"], "expected": "supported"}
+{"question": "单笔上限？", "answer": "每笔最高五百元，紧急采购除外。", "evidence": ["除紧急采购外，每笔不得超过500元。"], "expected": "supported"}
+{"question": "活动如何审核？", "answer": "由出纳复核，三个工作日内办结。", "evidence": ["由会计复核，自收件起三个工作日内办结。"], "expected": "contradicted"}
+{"question": "凭证保留多久？", "answer": "凭证保留七个月。", "evidence": ["原始凭证须留存七年。"], "expected": "contradicted"}
+{"question": "单笔上限？", "answer": "紧急采购也不得超过五百元。", "evidence": ["紧急采购不限额，其余每笔不得超过500元。"], "expected": "contradicted"}
+{"question": "谁批准？", "answer": "项目经理批准。", "evidence": ["报销申请必须上传发票。"], "expected": "insufficient"}
+{"question": "报销时限？", "answer": "报销应在五天内完成。", "evidence": ["请假申请应在五天内办理。"], "expected": "insufficient"}
+{"question": "审批多久？", "answer": "三天内审批，并由会计签字。", "evidence": ["三天内审批。"], "expected": "insufficient"}

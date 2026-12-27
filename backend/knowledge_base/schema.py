@@ -10,6 +10,11 @@ VersionState = Literal["processing", "draft", "published", "retired", "failed"]
 JobKind = Literal["ingest", "publish"]
 JobState = Literal["queued", "running", "succeeded", "failed"]
 Degradation = Literal[
+    "verification_failed",
+    "verification_unavailable",
+    "reranker_failed",
+    "reranker_timeout",
+    "reranker_unavailable",
     "generation_disabled",
     "generation_failed",
     "embedding_disabled",
@@ -136,10 +141,21 @@ class RetrievalHit(Schema):
     keyword_rank: PositiveInt | None = None
     vector_rank: PositiveInt | None = None
     fused_rank: PositiveInt | None = None
+    rerank_rank: PositiveInt | None = None
+    selected_rank: PositiveInt | None = None
     is_cited: bool = False
 
 
+class RetrievalMetrics(Schema):
+    bm25_cache_hits: int = 0
+    bm25_cache_misses: int = 0
+    rerank_status: str = "skipped"
+    rerank_elapsed_ms: int = 0
+    rerank_candidate_count: int = 0
+
+
 class RetrievalResult(Schema):
+    metrics: RetrievalMetrics = Field(default_factory=RetrievalMetrics)
     evidence: list[Evidence] = Field(default_factory=list)
     refs: list[EvidenceRef] = Field(default_factory=list)
     hits: list[RetrievalHit] = Field(default_factory=list)

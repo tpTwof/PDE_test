@@ -61,11 +61,25 @@ def _parse_constraints(text: str) -> QueryConstraints:
 def _guess_kbs(text: str, allowed_kbs: list[str]) -> list[str]:
     kbs: list[str] = []
     if "hr" in allowed_kbs and any(
-        k in text for k in ("考勤", "人事", "人力", "绩效", "离职", "社保", "公积金", "薪酬", "招聘", "RLZY")
+        k in text
+        for k in ("考勤", "人事", "人力", "绩效", "离职", "社保", "公积金", "薪酬", "招聘", "RLZY")
     ):
         kbs.append("hr")
     if "finance" in allowed_kbs and any(
-        k in text for k in ("报销", "财务", "发票", "费用", "预算", "资金", "税务", "成本", "审计", "资产", "CWB")
+        k in text
+        for k in (
+            "报销",
+            "财务",
+            "发票",
+            "费用",
+            "预算",
+            "资金",
+            "税务",
+            "成本",
+            "审计",
+            "资产",
+            "CWB",
+        )
     ):
         kbs.append("finance")
     return kbs or list(allowed_kbs)
@@ -101,10 +115,10 @@ def _plan_query(payload: str) -> QueryPlanResult:
     ]
     prior_all = "\n".join(prior_users)
 
-    # 1. Compound split on "另外" / ";" / "；"
+    # 1. Compound split on explicit delimiters, including adjacent questions
     raw_parts = [
         p.strip()
-        for p in re.split(r"[；;]+|(?<=[？?])\s*另外\s*|[，,]?\s*另外\s*", question)
+        for p in re.split(r"[；;]+|(?<=[？?])\s*(?:另外\s*)?|[，,]?\s*另外\s*", question)
         if p.strip()
     ]
     if len(raw_parts) > 1:
@@ -154,7 +168,9 @@ def _plan_query(payload: str) -> QueryPlanResult:
     has_prior_hr = any(k in prior_all for k in ("考勤", "RLZY"))
     has_prior_fin = any(k in prior_all for k in ("报销", "CWB"))
     is_bare_ref = bool(
-        re.match(r"^(那|这|它|其|上面|刚才|换成|改为|时限|责任岗位|审批|两江工厂|未标工厂)", question)
+        re.match(
+            r"^(那|这|它|其|上面|刚才|换成|改为|时限|责任岗位|审批|两江工厂|未标工厂)", question
+        )
         or question.endswith(("呢？", "呢?", "呢"))
         or len(question) <= 6
     )

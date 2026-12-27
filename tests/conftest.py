@@ -20,6 +20,9 @@ os.environ.update(
     ALLOW_EXTERNAL_QUERY="false",
     COOKIE_SECURE="false",
     EMBEDDING_PROVIDER="disabled",
+    RERANKER_ENABLED="false",
+    VERIFIER_PROVIDER="local",
+    VERIFIER_MODEL="",
 )
 
 
@@ -44,7 +47,17 @@ def client(server: TestClient) -> TestClient:
 
 
 @pytest.fixture()
-def enable_mock_llm(monkeypatch: pytest.MonkeyPatch):
+def supported_facts(monkeypatch):
+    from backend.chat.nodes import answer
+
+    async def supported(question, text, evidence, *, external_authorized):
+        return "supported"
+
+    monkeypatch.setattr(answer, "verify", supported)
+
+
+@pytest.fixture()
+def enable_mock_llm(supported_facts, monkeypatch: pytest.MonkeyPatch):
     """Enable external query + document generation flags with a deterministic test LLM double."""
     from sqlalchemy import select, update
 

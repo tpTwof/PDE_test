@@ -650,7 +650,7 @@ export interface components {
             choices?: string[];
             /** @enum {string} */
             mode: "none" | "exact" | "keyword" | "hybrid";
-            degraded: ("embedding_disabled" | "embedding_failed" | "generation_disabled" | "generation_failed" | "index_unavailable")[];
+            degraded: ("embedding_disabled" | "embedding_failed" | "generation_disabled" | "generation_failed" | "index_unavailable" | "reranker_unavailable" | "reranker_timeout" | "reranker_failed" | "verification_failed" | "verification_unavailable")[];
         } & (unknown & unknown);
         /** @description SSE start，标识已接收请求 */
         TurnStartedEvent: {
@@ -691,6 +691,8 @@ export interface components {
             vector_rank?: number;
             fused_rank?: number;
             is_cited: boolean;
+            rerank_rank?: number;
+            selected_rank?: number;
         };
         /** @description 仅返回当前仍有权读取的库和证据，计时单位毫秒 */
         AnswerPartTrace: {
@@ -700,6 +702,14 @@ export interface components {
             intent: "lookup" | "explain" | "compare" | "greeting" | "chitchat" | "capability" | "personal_status" | "action_request" | "unsupported" | "unclear";
             hits: components["schemas"]["RetrievalHit"][];
             elapsed_ms: number;
+            rerank_status?: string;
+            rerank_elapsed_ms?: number;
+            rerank_candidate_count?: number;
+            bm25_cache_hits?: number;
+            bm25_cache_misses?: number;
+            verification_status?: string;
+            verification_elapsed_ms?: number;
+            retry_count?: number;
         };
         /** @description 检索诊断，不含提示词或模型推理过程 */
         RetrievalTraceResponse: {
@@ -959,6 +969,24 @@ export interface components {
             /** @enum {string} */
             status?: "active" | "disabled";
         };
+        TurnStatusEvent: {
+            /** @enum {string} */
+            stage: "routing" | "retrieving" | "reranking" | "generating" | "checking" | "verifying" | "committing";
+            /** @enum {string} */
+            state: "running" | "retry" | "fallback" | "refused";
+            label: string;
+            part_count?: number;
+            part_no?: number;
+            attempt: number;
+            reset: boolean;
+            reason?: string;
+        };
+        TurnDeltaEvent: {
+            part_no: number;
+            attempt: number;
+            seq: number;
+            delta: string;
+        };
     };
     responses: {
         /** @description 登录失效或凭证错误 · unauthenticated */
@@ -1192,6 +1220,8 @@ export interface operations {
             query?: never;
             header: {
                 "Idempotency-Key": string;
+                /** @description 默认 1，版本 2 启用 status 和 delta */
+                "X-Chat-Stream-Version"?: "1" | "2";
             };
             path?: never;
             cookie?: never;

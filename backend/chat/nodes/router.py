@@ -5,6 +5,7 @@ from langchain_core.exceptions import OutputParserException
 from openai import OpenAIError
 
 from backend.auth.schema import RequestContext
+from backend.core import timing
 from backend.core.config import settings
 from backend.infrastructure.llm import structured_router
 from backend.knowledge_base.schema import KnowledgeBaseEntry
@@ -36,7 +37,9 @@ _L0_GREETINGS = frozenset(
         "晚上好",
     }
 )
-_L0_THANKS = frozenset({"谢谢", "感谢", "多谢", "辛苦了", "谢谢你", "非常感谢", "thanks", "thank you"})
+_L0_THANKS = frozenset(
+    {"谢谢", "感谢", "多谢", "辛苦了", "谢谢你", "非常感谢", "thanks", "thank you"}
+)
 _L0_FAREWELLS = frozenset({"再见", "拜拜", "bye", "bye bye", "回头见"})
 _L0_EXACT_PHRASES = _L0_GREETINGS | _L0_THANKS | _L0_FAREWELLS
 
@@ -55,9 +58,7 @@ def match_l0_greeting(raw_text: str, *, has_pending_clarification: bool) -> Inte
     return None
 
 
-def _build_l1_payload(
-    raw_text: str, has_pending_clarification: bool, last_turn_brief: str
-) -> str:
+def _build_l1_payload(raw_text: str, has_pending_clarification: bool, last_turn_brief: str) -> str:
     brief = last_turn_brief.strip()
     if len(brief) > MAX_L1_BRIEF_CHARS:
         brief = brief[:MAX_L1_BRIEF_CHARS] + "…"
@@ -84,15 +85,13 @@ async def route_with_l1(
 
     payload = _build_l1_payload(raw_text, has_pending_clarification, last_turn_brief)
     try:
-        result = await structured_router(RouterResult, ROUTER_CLASSIFY, payload)
+        with timing.span("l1_model", input_chars=len(payload) + len(ROUTER_CLASSIFY)):
+            result = await structured_router(RouterResult, ROUTER_CLASSIFY, payload)
     except (ValueError, OutputParserException, OpenAIError, TimeoutError, RuntimeError) as exc:
         logger.warning("L1 router failed open to L2: %s", type(exc).__name__)
         return None
 
-    if (
-        result.intent in NON_RETRIEVAL_INTENTS
-        and result.confidence >= L1_CONFIDENCE_THRESHOLD
-    ):
+    if result.intent in NON_RETRIEVAL_INTENTS and result.confidence >= L1_CONFIDENCE_THRESHOLD:
         return result
     return None
 
