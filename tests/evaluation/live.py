@@ -239,13 +239,18 @@ def run(args) -> None:
                     async def fixed_plan(schema, instruction, payload):
                         assert schema is QueryPlanResult
                         return schema(
-                            context_relation="topic_shift",
                             subqueries=[
                                 {
                                     "text": question,
                                     "intent": "lookup",
                                     "kb_ids": ["finance"],
-                                    "constraints": intent.extract_constraints(question),
+                                    "base_query_id": None,
+                                    "constraints": {
+                                        k: {"op": "include", "values": [v]}
+                                        for k, v in intent.extract_constraints(question)
+                                        .model_dump(exclude_none=True)
+                                        .items()
+                                    },
                                 }
                             ],
                         )

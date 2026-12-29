@@ -88,6 +88,44 @@ test("interleaved streams reset only one answer, discard stale chunks", async (t
 test("reject missing delta", async (t) =>
   assert.rejects(collect(t, start + delta(1, 1, 2) + part + done), /增量/));
 
+test("verification retry keeps the generation attempt and ignores late text", async (t) => {
+  const retry = frame("status", {
+    stage: "verifying",
+    state: "retry",
+    attempt: 1,
+    part_no: 1,
+    reset: false,
+    label: "正在重新核验",
+  });
+  const events = await collect(
+    t,
+    start +
+      delta(1, 1, 1) +
+      retry +
+      retry +
+      delta(1, 1, 2) +
+      delta(2, 1, 1) +
+      part +
+      frame("part", {
+        part_no: 2,
+        reason_code: "generation_timeout",
+        text: "原文",
+      }) +
+      frame("done", {
+        turn_id: "t",
+        part_count: 2,
+        active_clarification_ids: ["c2"],
+      }),
+  );
+  assert.deepEqual(
+    events.filter((e) => e.event === "delta").map((e) => e.data.part_no),
+    [1, 2],
+  );
+  assert.equal(events.filter((e) => e.event === "status").length, 1);
+  assert.equal(events.at(-2).data.reason_code, "generation_timeout");
+  assert.deepEqual(events.at(-1).data.active_clarification_ids, ["c2"]);
+});
+
 test("reject changing part count and non-positive sequence", async (t) => {
   const progress = (part_count) =>
     frame("status", { part_count, label: "检索" });

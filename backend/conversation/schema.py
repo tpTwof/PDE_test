@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, PositiveInt, StringConstraints, model_validator
 
-from backend.chat.schema import AnswerPartTrace
+from backend.chat.schema import AnswerPartTrace, Selection
 from backend.core.schema import ID, Schema
 from backend.knowledge_base.schema import (
     Degradation,
@@ -15,6 +15,7 @@ from backend.knowledge_base.schema import (
 
 
 class TurnReservation(Schema):
+    selection: Selection | None = None
     user_id: ID
     conversation_id: ID
     turn_id: ID
@@ -34,7 +35,35 @@ class CitationPreview(Schema):
     original: str = Field(min_length=1, max_length=50000)
 
 
+class ClarificationOption(Schema):
+    id: ID
+    label: str = Field(min_length=1, max_length=200)
+
+
+class Clarification(Schema):
+    id: ID
+    options: list[ClarificationOption]
+
+
 class Part(Schema):
+    clarification: Clarification | None = None
+    reason_code: (
+        Literal[
+            "no_visible_evidence",
+            "insufficient_support",
+            "plan_invalid",
+            "external_query_disabled",
+            "document_external_restricted",
+            "generation_timeout",
+            "provider_rate_limited",
+            "generation_unavailable",
+            "generation_invalid",
+            "citation_invalid",
+            "verification_failed",
+            "verification_unavailable",
+        ]
+        | None
+    ) = None
     part_no: PositiveInt = 1
     status: Literal[
         "answered", "clarify", "no_evidence", "unsupported", "evidence_only", "direct_reply"
@@ -58,7 +87,9 @@ class AnswerPart(Part):
     def check_references(self) -> "AnswerPart":
         if bool(self.citations) != (self.status in ("answered", "evidence_only")):
             raise ValueError("答案与引用不一致")
-        if self.choices and self.status != "clarify":
+        if self.clarification and [o.label for o in self.clarification.options] != self.choices:
+            raise ValueError("澄清候选与选项不一致")
+        if (self.choices or self.clarification) and self.status != "clarify":
             raise ValueError("只有澄清可提供选项")
         return self
 
@@ -93,6 +124,7 @@ class ConversationPageResponse(Schema):
 
 
 class TurnPageResponse(Schema):
+    active_clarification_ids: list[ID] = Field(default_factory=list)
     items: list[Turn]
     next_cursor: str | None = None
 
@@ -104,6 +136,7 @@ class TurnStartedEvent(Schema):
 
 
 class TurnCompletedEvent(Schema):
+    active_clarification_ids: list[ID] = Field(default_factory=list)
     turn_id: ID
     part_count: PositiveInt
 

@@ -1,6 +1,7 @@
 import logging
 from typing import Literal
 
+import httpx
 from langchain_core.exceptions import OutputParserException
 from openai import OpenAIError
 
@@ -87,7 +88,7 @@ async def route_with_l1(
     try:
         with timing.span("l1_model", input_chars=len(payload) + len(ROUTER_CLASSIFY)):
             result = await structured_router(RouterResult, ROUTER_CLASSIFY, payload)
-    except (ValueError, OutputParserException, OpenAIError, TimeoutError, RuntimeError) as exc:
+    except (httpx.HTTPError, ValueError, OutputParserException, OpenAIError, TimeoutError, RuntimeError) as exc:
         logger.warning("L1 router failed open to L2: %s", type(exc).__name__)
         return None
 

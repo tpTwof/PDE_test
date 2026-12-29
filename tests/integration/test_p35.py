@@ -82,7 +82,7 @@ def test_bounded_channel_refuses_stalled_consumer(monkeypatch):
         (["contradicted", "supported"], "answered", 2),
         (["insufficient", "contradicted"], "evidence_only", 2),
         (["unavailable"], "evidence_only", 1),
-        ([], "no_evidence", 1),
+        ([], "evidence_only", 2),
     ],
 )
 def test_verify_reset_replay(client, monkeypatch, results, expected, calls):
@@ -106,7 +106,9 @@ def test_verify_reset_replay(client, monkeypatch, results, expected, calls):
     r = client.post(PATH, headers=key, json=BODY)
     start, parts, _ = _parse_sse(r.text)
     assert parts[0]["status"] == expected and "错误草稿" not in parts[0]["text"]
-    assert bool(parts[0]["citations"]) == (expected != "no_evidence")
+    assert parts[0]["citations"]
+    if not results:
+        assert parts[0]["reason_code"] == "citation_invalid"
     assert r.text.count("event: delta") == calls
     assert '"reset":true' in r.text
     if calls == 2:
@@ -168,6 +170,8 @@ def test_tcp_cancel_during_delta(client, enable_mock_llm, monkeypatch):
 def test_tool_stream_fragments(monkeypatch):
     from backend.infrastructure import llm
 
+    monkeypatch.setattr(settings, "allow_external_query", True)
+    monkeypatch.setattr(settings, "deepseek_api_key", llm.SecretStr("mock"))
     raw = json.dumps({"cited_indices": [1], "answerable": True, "answer": '甲"\\\n乙😀'})
 
     class Stream:

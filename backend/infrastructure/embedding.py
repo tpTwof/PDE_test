@@ -3,9 +3,10 @@ from collections.abc import Sequence
 from threading import Lock
 from typing import Protocol
 
+import httpx
 from openai import OpenAI
 
-from backend.core.config import settings
+from backend.core.config import settings, valid_destination
 from backend.infrastructure.llm import redact
 
 BGE_ZH_QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
@@ -84,9 +85,14 @@ class OpenAIEmbeddingProvider:
         self._timeout = timeout or settings.embedding_timeout
 
     def _client(self) -> OpenAI:
+        if not settings.allow_external_query or not valid_destination(
+            self._base_url or "https://api.openai.com/v1", True
+        ):
+            raise RuntimeError("External embedding disabled")
         return OpenAI(
+            http_client=httpx.Client(trust_env=True, follow_redirects=False, timeout=self._timeout),
             api_key=self._api_key,
-            base_url=self._base_url,
+            base_url=self._base_url or "https://api.openai.com/v1",
             timeout=self._timeout,
             max_retries=0,
         )
@@ -95,7 +101,8 @@ class OpenAIEmbeddingProvider:
         if not texts:
             return []
         cleaned = [redact(t) for t in texts]
-        resp = self._client().embeddings.create(model=self.model_name, input=cleaned)
+        with self._client() as client:
+            resp = client.embeddings.create(model=self.model_name, input=cleaned)
         return [list(item.embedding) for item in sorted(resp.data, key=lambda x: x.index)]
 
     def embed_query(self, text: str) -> list[float]:

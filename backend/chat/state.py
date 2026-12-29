@@ -10,13 +10,15 @@ from .schema import (
     AnswerPartTrace,
     ContextRelation,
     EvidenceDecision,
-    QueryConstraints,
+    Selection,
     Subquery,
     TurnRole,
 )
 
 
 class ChatGraphInput(TypedDict):
+    selection: NotRequired[Selection | None]
+    memory_refs: NotRequired[list[dict]]
     turn_id: str
     messages: list[HumanMessage]
     memory_summary: NotRequired[str]
@@ -25,6 +27,13 @@ class ChatGraphInput(TypedDict):
 
 
 class ChatState(MessagesState):
+    selection: Selection | None
+    memory_refs: list[dict]
+    clarification_contexts: list[dict]
+    query_contexts: list[dict]
+    resolved_contexts: list[dict]
+    resolving_id: str | None
+    local_only: bool
     turn_id: str
     scoped_memory: bool
     memory_summary: str
@@ -34,7 +43,6 @@ class ChatState(MessagesState):
     last_visible_kb_ids: list[str]
     turn_roles: dict[str, TurnRole]
     context_relation: ContextRelation
-    active_constraints: list[QueryConstraints]
     pending_clarifications: list[Subquery]
     queries: list[Subquery]
     retrievals: dict[int, RetrievalResult]

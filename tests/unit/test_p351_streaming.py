@@ -40,6 +40,8 @@ def test_verification_opt_in_and_duplicate_keys(monkeypatch):
     "scenario", ["refusal", "late_flag", "multiple", "truncated", "duplicate", "cancel"]
 )
 def test_stream_guard(monkeypatch, scenario):
+    monkeypatch.setattr(settings, "allow_external_query", True)
+    monkeypatch.setattr(settings, "deepseek_api_key", llm.SecretStr("mock"))
     class Stream:
         closed = False
 

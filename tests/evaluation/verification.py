@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from backend.core.config import settings
+from backend.core.config import model_role, settings
 from backend.core.schema import Schema
 from backend.infrastructure.verifier import verify
 
@@ -21,7 +21,7 @@ class Case(Schema):
 
 
 async def evaluate(cases: list[Case], *, allow_external: bool = False):
-    if settings.verifier_provider == "deepseek" and not (
+    if model_role("verifier").is_external and not (
         allow_external and settings.allow_external_query
     ):
         raise ValueError(
@@ -34,7 +34,7 @@ async def evaluate(cases: list[Case], *, allow_external: bool = False):
         outcome = await verify(
             case.question, case.answer, case.evidence, external_authorized=allow_external
         )
-        if outcome == "unavailable":
+        if outcome in {"unavailable", "invalid", "rate_limited"}:
             unavailable += 1
         elif case.expected == "supported":
             supported += 1

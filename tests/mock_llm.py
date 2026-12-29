@@ -8,9 +8,11 @@ without calling external APIs.
 
 from __future__ import annotations
 
+import json
 import re
 
 from backend.chat.schema import (
+    RETRIEVAL_INTENTS,
     Intent,
     MemorySummaryResult,
     PlannedSubquery,
@@ -101,11 +103,23 @@ def _classify_intent(text: str) -> Intent:
     return "lookup"
 
 
+def changes(constraints: QueryConstraints) -> dict:
+    return {
+        k: {"op": "include", "values": [v]}
+        for k, v in constraints.model_dump(exclude_none=True).items()
+    }
+
+
+def previous_id(payload: str) -> str | None:
+    contexts = json.loads(payload)["contexts"]
+    return contexts[-1]["base_query_id"] if contexts else None
+
+
 def _plan_query(payload: str) -> QueryPlanResult:
-    question = _extract_section(payload, "当前用户提问")
-    history = _extract_section(payload, "近期对话")
-    dir_raw = _extract_section(payload, "授权知识库目录")
-    allowed_kbs = re.findall(r"'kb_id':\s*'([^']+)'", dir_raw) or ["hr", "finance"]
+    data = json.loads(payload)
+    question = data["question"]
+    history = "\n".join(data["messages"])
+    allowed_kbs = [k["kb_id"] for k in data["kb_catalog"]]
 
     # Extract prior user turns from history for multi-turn coreference resolution
     prior_users = [
@@ -125,12 +139,14 @@ def _plan_query(payload: str) -> QueryPlanResult:
         subs = []
         for part in raw_parts[:3]:
             c = _parse_constraints(part)
+            intent = _classify_intent(part)
             subs.append(
                 PlannedSubquery(
+                    base_query_id=None,
                     text=part,
-                    intent=_classify_intent(part),
-                    kb_ids=_guess_kbs(part, allowed_kbs),
-                    constraints=c,
+                    intent=intent,
+                    kb_ids=_guess_kbs(part, allowed_kbs) if intent in RETRIEVAL_INTENTS else [],
+                    constraints=changes(c) if intent in RETRIEVAL_INTENTS else {},
                 )
             )
         return QueryPlanResult(subqueries=subs)
@@ -148,10 +164,11 @@ def _plan_query(payload: str) -> QueryPlanResult:
             full = f"{side} {clean_suffix}"
             subs.append(
                 PlannedSubquery(
+                    base_query_id=None,
                     text=full,
                     intent="compare" if re.search(r"对比|比较|区别", question) else "lookup",
                     kb_ids=_guess_kbs(full, allowed_kbs),
-                    constraints=_parse_constraints(full),
+                    constraints=changes(_parse_constraints(full)),
                 )
             )
         return QueryPlanResult(subqueries=subs)
@@ -160,8 +177,9 @@ def _plan_query(payload: str) -> QueryPlanResult:
     intent_val = _classify_intent(question)
     if intent_val in ("action_request", "personal_status", "capability", "chitchat", "greeting"):
         return QueryPlanResult(
-            context_relation="interlude",
-            subqueries=[PlannedSubquery(text=question, intent=intent_val, kb_ids=[])],
+            subqueries=[
+                PlannedSubquery(base_query_id=None, text=question, intent=intent_val, kb_ids=[])
+            ],
         )
 
     # Ambiguous bare coreference without history or across two active KBs without cue
@@ -179,6 +197,7 @@ def _plan_query(payload: str) -> QueryPlanResult:
         return QueryPlanResult(
             subqueries=[
                 PlannedSubquery(
+                    base_query_id=None,
                     text=question,
                     intent="unclear",
                     kb_ids=[],
@@ -191,6 +210,7 @@ def _plan_query(payload: str) -> QueryPlanResult:
         return QueryPlanResult(
             subqueries=[
                 PlannedSubquery(
+                    base_query_id=None,
                     text=question,
                     intent="unclear",
                     kb_ids=[],
@@ -207,6 +227,7 @@ def _plan_query(payload: str) -> QueryPlanResult:
             return QueryPlanResult(
                 subqueries=[
                     PlannedSubquery(
+                        base_query_id=None,
                         text=question,
                         intent="unclear",
                         kb_ids=[],
@@ -226,20 +247,18 @@ def _plan_query(payload: str) -> QueryPlanResult:
                 if any(k in prev for k in ("考勤", "报销", "RLZY", "CWB", "表")):
                     base_q = prev
                     break
-        base_c = _parse_constraints(base_q)
         cur_c = _parse_constraints(question)
-        merged_data = base_c.model_dump(exclude_none=True) | cur_c.model_dump(exclude_none=True)
-        if cur_c.factory and "document_no" in merged_data and not cur_c.document_no:
-            merged_data.pop("document_no", None)
-        merged_c = QueryConstraints(**merged_data)
+        base_kbs = _guess_kbs(base_q, allowed_kbs)
+        match = next((c for c in reversed(data["contexts"]) if c["kb_ids"] == base_kbs), None)
         rewritten = f"{base_q} {question}"
         return QueryPlanResult(
             subqueries=[
                 PlannedSubquery(
+                    base_query_id=match["base_query_id"] if match else None,
                     text=rewritten,
                     intent=intent_val,
                     kb_ids=_guess_kbs(rewritten, allowed_kbs),
-                    constraints=merged_c,
+                    constraints=changes(cur_c if match else _parse_constraints(rewritten)),
                 )
             ]
         )
@@ -248,10 +267,11 @@ def _plan_query(payload: str) -> QueryPlanResult:
     return QueryPlanResult(
         subqueries=[
             PlannedSubquery(
+                base_query_id=None,
                 text=question,
                 intent=intent_val,
                 kb_ids=_guess_kbs(question, allowed_kbs),
-                constraints=c,
+                constraints=changes(c),
             )
         ]
     )

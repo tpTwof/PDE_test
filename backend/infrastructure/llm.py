@@ -1,18 +1,27 @@
+import asyncio
 import json
 import re
+from dataclasses import dataclass
 from threading import Lock
 
 import anyio
+import httpx
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langchain_deepseek import ChatDeepSeek
+from openai import AsyncOpenAI
 from pydantic import BaseModel, SecretStr
 from pydantic_core import from_json
 
 from backend.core import timing
-from backend.core.config import settings
+from backend.core.config import ModelRole, model_role, settings, valid_destination
+
+
+@dataclass(frozen=True)
+class ModelClient:
+    async_client: object
+
 
 _CLIENT_LOCK = Lock()
-_CLIENT_POOL: dict[tuple[str, str, str, float], ChatDeepSeek] = {}
+_CLIENT_POOL: dict[tuple[str, str, str, float], ModelClient] = {}
 
 
 def redact(text: str) -> str:
@@ -23,19 +32,26 @@ def redact(text: str) -> str:
     )
 
 
-def _get_client(*, api_key: SecretStr, model: str, base_url: str, timeout: float) -> ChatDeepSeek:
+def _get_client(*, api_key: SecretStr, model: str, base_url: str, timeout: float) -> ModelClient:
     key_str = api_key.get_secret_value()
     cache_key = (key_str, model, base_url, float(timeout))
     with _CLIENT_LOCK:
         client = _CLIENT_POOL.get(cache_key)
         if client is None:
-            client = ChatDeepSeek(
-                api_key=api_key,
-                model=model,
-                api_base=base_url,
+            api = AsyncOpenAI(
+                api_key=key_str,
+                base_url=base_url,
                 timeout=timeout,
                 max_retries=0,
+                http_client=httpx.AsyncClient(
+                    # External providers may require the deployment's HTTPS proxy.
+                    # Never route private model traffic through that proxy.
+                    trust_env=valid_destination(base_url, True),
+                    follow_redirects=False,
+                    timeout=timeout,
+                ),
             )
+            client = ModelClient(api.chat.completions)
             _CLIENT_POOL[cache_key] = client
         return client
 
@@ -45,38 +61,78 @@ def reset_client_pool() -> None:
         _CLIENT_POOL.clear()
 
 
-async def structured[T: BaseModel](schema: type[T], instruction: str, payload: str) -> T:
+def _redact_plan_data(value):
+    # Redact each string independently. A phone field must not swallow later JSON keys.
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {key: _redact_plan_data(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_plan_data(item) for item in value]
+    return value
+
+
+def _request(role: ModelRole, schema, instruction, payload):
+    if not role.enabled or (
+        role.is_external
+        and (not settings.allow_external_query or not role.api_key.get_secret_value())
+    ):
+        raise RuntimeError("Model destination unavailable")
     model = _get_client(
-        api_key=settings.deepseek_api_key,
-        model=settings.deepseek_model,
-        base_url=settings.deepseek_base_url,
-        timeout=settings.deepseek_timeout,
+        api_key=role.api_key, model=role.model, base_url=role.base_url, timeout=role.timeout
     )
-    result = await model.with_structured_output(schema, method="function_calling").ainvoke(
-        [("system", instruction), ("human", redact(payload))]
-    )
-    return schema.model_validate(result)
+    tool = convert_to_openai_tool(schema)
+    if role.is_external:
+        from backend.chat.schema import QueryPlanResult
+
+        if schema is QueryPlanResult:
+            payload = json.dumps(_redact_plan_data(json.loads(payload)), ensure_ascii=False)
+        else:
+            payload = redact(payload)
+    return model.async_client, {
+        "model": role.model,
+        "messages": [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": payload},
+        ],
+        "tools": [tool],
+        "tool_choice": {"type": "function", "function": {"name": tool["function"]["name"]}},
+    }
+
+
+async def _call[T: BaseModel](role, schema: type[T], instruction: str, payload: str) -> T:
+    client, body = _request(role, schema, instruction, payload)
+    async with asyncio.timeout(role.timeout):
+        result = await client.create(**body, stream=False)
+    if (
+        not result.choices
+        or len(result.choices) != 1
+        or result.choices[0].finish_reason != "tool_calls"
+    ):
+        raise ValueError("Incomplete tool call")
+    calls = getattr(result.choices[0].message, "tool_calls", None) or []
+    if (
+        len(calls) != 1
+        or getattr(calls[0], "type", None) != "function"
+        or getattr(getattr(calls[0], "function", None), "name", None) != schema.__name__
+    ):
+        raise ValueError("Unexpected tool")
+    return parse_model_json(schema, getattr(calls[0].function, "arguments", None))
+
+
+async def structured[T: BaseModel](schema: type[T], instruction: str, payload: str) -> T:
+    from backend.chat.schema import MemorySummaryResult, QueryPlanResult, RagAnswerResult
+
+    name = {
+        QueryPlanResult: "planner",
+        MemorySummaryResult: "summary",
+        RagAnswerResult: "generation",
+    }[schema]
+    return await _call(model_role(name), schema, instruction, payload)
 
 
 async def structured_router[T: BaseModel](schema: type[T], instruction: str, payload: str) -> T:
-    api_key = settings.router_llm_api_key
-    if not api_key.get_secret_value():
-        api_key = (
-            settings.deepseek_api_key
-            if settings.router_llm_is_external
-            else SecretStr("local-router")
-        )
-    model = _get_client(
-        api_key=api_key,
-        model=settings.router_llm_model,
-        base_url=settings.router_llm_base_url,
-        timeout=settings.router_llm_timeout,
-    )
-    body = redact(payload) if settings.router_llm_is_external else payload
-    result = await model.with_structured_output(schema, method="function_calling").ainvoke(
-        [("system", instruction), ("human", body)]
-    )
-    return schema.model_validate(result)
+    return await _call(model_role("router"), schema, instruction, payload)
 
 
 def _unique(items):
@@ -88,32 +144,25 @@ def _unique(items):
 
 def parse_model_json(schema: type[BaseModel], payload: str):
     """Reject duplicate keys, including nested fields, before schema validation."""
+    if not isinstance(payload, str) or len(payload) > 32768:
+        raise ValueError("Invalid completion size")
+    fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", payload, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        payload = fenced[1]
     try:
-        return schema.model_validate(json.loads(payload, object_pairs_hook=_unique), strict=True)
+        value = schema.model_validate(json.loads(payload, object_pairs_hook=_unique), strict=True)
+        timing.mark("structured_validation", schema=schema.__name__, repaired=bool(fenced))
+        return value
     except RecursionError as exc:
         raise ValueError("JSON too deeply nested") from exc
 
 
 async def stream_structured(schema, instruction, payload, on_text):
     """Stream only the answer field of a single, named tool call."""
-    model = _get_client(
-        api_key=settings.deepseek_api_key,
-        model=settings.deepseek_model,
-        base_url=settings.deepseek_base_url,
-        timeout=settings.deepseek_timeout,
-    )
-    tool = convert_to_openai_tool(schema)
-    timing.mark("generate_request", model=settings.deepseek_model)
-    stream = await model.async_client.create(
-        model=settings.deepseek_model,
-        stream=True,
-        messages=[
-            {"role": "system", "content": instruction},
-            {"role": "user", "content": redact(payload)},
-        ],
-        tools=[tool],
-        tool_choice={"type": "function", "function": {"name": tool["function"]["name"]}},
-    )
+    role = model_role("generation")
+    client, body = _request(role, schema, instruction, payload)
+    timing.mark("generate_request", model=role.model)
+    stream = await client.create(**body, stream=True)
     chunks = 0
     arguments = sent = ""
     finished = False
@@ -136,12 +185,12 @@ async def stream_structured(schema, instruction, payload, on_text):
                     if not call.function:
                         continue
                     name = call.function.name or name
-                    if name != tool["function"]["name"]:
+                    if name != schema.__name__:
                         raise ValueError("Unexpected tool")
                     arguments += call.function.arguments or ""
                     if len(arguments) > 32768:
                         raise ValueError("Oversized completion")
-                    if not arguments.strip():
+                    if not arguments.strip() or arguments.lstrip().startswith("`"):
                         continue
                     partial = from_json(arguments, allow_partial="trailing-strings")
                     if not isinstance(partial, dict):
@@ -168,4 +217,7 @@ async def stream_structured(schema, instruction, payload, on_text):
             await stream.close()
     if not finished or not name:
         raise ValueError("Missing completion")
-    return parse_model_json(schema, arguments)
+    result = parse_model_json(schema, arguments)
+    if result.answerable and not sent:
+        await on_text(result.answer)
+    return result

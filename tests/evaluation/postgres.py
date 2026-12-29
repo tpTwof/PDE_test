@@ -164,6 +164,10 @@ def exercise(peer):
     assert other.conversation_id in [r.conversation_id for r in repo.recover()]
     repo.save_turn(turn, SimpleNamespace(turn_id=turn.turn_id, parts=[]), "cp", [])
     cid = turn.conversation_id
+    assert repo.save_memory_if_idle(cid, "cp", "legacy", 1)
+    assert repo.load_memory(cid, "cp") is None
+    assert repo.save_memory_if_idle(cid, "cp", "scoped", 2, [])
+    assert repo.load_memory(cid, "cp") == ("scoped", 2, [])
     race(
         lambda: repo.save_memory_if_idle(cid, "cp", "summary", 1),
         lambda: repo.mark_deleted("employee", cid),
@@ -283,6 +287,7 @@ async def run(peer):
                 )
             storage.ensure_schema()
             with storage.engine.begin() as conn:
+                conn.execute(text("ALTER TABLE memory_summaries DROP COLUMN source_refs"))
                 for table in ("turns", "index_jobs"):
                     conn.execute(
                         text(
@@ -290,6 +295,9 @@ async def run(peer):
                         )
                     )
             storage.ensure_schema()
+            assert "source_refs" in {
+                c["name"] for c in inspect(storage.engine).get_columns("memory_summaries")
+            }
             for table in ("turns", "index_jobs"):
                 assert {"owner_instance_id", "lease_expires_at"} <= {
                     c["name"] for c in inspect(storage.engine).get_columns(table)

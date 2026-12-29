@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
@@ -80,9 +81,15 @@ def lock_user_writes(user_id: str) -> None:
 
 
 def reserve_turn(
-    user_id: str, request: ChatRequest, idempotency_key: str
+    user_id: str,
+    request: ChatRequest,
+    idempotency_key: str,
+    *,
+    check_selection: Callable[[Thread], None] | None = None,
 ) -> TurnReservation | Record:
-    fingerprint = sha256(request.model_dump_json().encode()).hexdigest()
+    # Preserve pre-selection fingerprints, including the original null conversation_id.
+    excluded = {"selection"} if request.selection is None else set()
+    fingerprint = sha256(request.model_dump_json(exclude=excluded).encode()).hexdigest()
     with database(write=True) as db:
         lock_user_writes(user_id)
         db.execute(
@@ -122,6 +129,10 @@ def reserve_turn(
                 updated_at=now(),
             )
             db.add(thread)
+        if request.selection:
+            if not check_selection or not thread.checkpoint_id:
+                raise Failure(409)
+            check_selection(thread)
         row = Record(
             turn_id=new_id(),
             conversation_id=thread.conversation_id,
@@ -137,6 +148,7 @@ def reserve_turn(
         admit(db, user_id)
         db.add(row)
         return TurnReservation(
+            selection=request.selection,
             user_id=user_id,
             conversation_id=thread.conversation_id,
             thread_id=thread.thread_id,
@@ -209,7 +221,11 @@ def save_turn(
 
 
 def save_memory_if_idle(
-    cid: str, expected_checkpoint_id: str, summary: str, summarized_count: int
+    cid: str,
+    expected_checkpoint_id: str,
+    summary: str,
+    summarized_count: int,
+    source_refs: list[dict] | None = None,
 ) -> bool:
     with database(write=True) as db:
         thread = db.scalar(lock_for_update(select(Thread).where(Thread.conversation_id == cid)))
@@ -226,18 +242,19 @@ def save_memory_if_idle(
                 conversation_id=cid,
                 checkpoint_id=expected_checkpoint_id,
                 summary=summary,
+                source_refs=source_refs,
                 summarized_count=summarized_count,
             )
         )
         return True
 
 
-def load_memory(cid: str, checkpoint_id: str | None) -> tuple[str, int] | None:
+def load_memory(cid: str, checkpoint_id: str | None) -> tuple[str, int, list[dict]] | None:
     with database() as db:
         row = db.get(MemorySummary, cid)
         return (
-            (row.summary, row.summarized_count)
-            if row and row.checkpoint_id == checkpoint_id
+            (row.summary, row.summarized_count, row.source_refs)
+            if row and row.checkpoint_id == checkpoint_id and row.source_refs is not None
             else None
         )
 

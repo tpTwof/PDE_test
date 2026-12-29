@@ -1,3 +1,5 @@
+import json
+
 """Failures, missing clauses, and irrelevant citations must not inflate quality."""
 
 from types import SimpleNamespace
@@ -19,7 +21,9 @@ from tests.mock_llm import _plan_query
     ],
 )
 def test_mock_splits_adjacent_questions(question, n):
-    plan = _plan_query("当前用户提问：" + question)
+    plan = _plan_query(
+        json.dumps({"question": question, "messages": [], "kb_catalog": [], "contexts": []})
+    )
     assert len(plan.subqueries) == n
     assert all(q.text.strip("？? ") for q in plan.subqueries)
 

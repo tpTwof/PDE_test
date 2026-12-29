@@ -13,6 +13,7 @@ from backend.chat.schema import (
 from backend.core.database import database
 from backend.core.schema import new_id
 from backend.knowledge_base.model import Version
+from tests.mock_llm import previous_id
 
 
 def submit(client: TestClient, question: str, cid: str | None = None) -> dict:
@@ -70,7 +71,14 @@ def test_model_boundaries_and_honest_refusal(
         calls.append(schema)
         if schema is QueryPlanResult:
             return QueryPlanResult(
-                subqueries=[PlannedSubquery(text=q, intent="lookup", kb_ids=["finance"])]
+                subqueries=[
+                    PlannedSubquery(
+                        base_query_id=previous_id(payload),
+                        text=q,
+                        intent="lookup",
+                        kb_ids=["finance"],
+                    )
+                ]
             )
         if mode == "answered":
             return RagAnswerResult(
@@ -150,6 +158,7 @@ def test_external_intent_guardrails_and_memory_summary(
                 return QueryPlanResult(
                     subqueries=[
                         PlannedSubquery(
+                            base_query_id=previous_id(payload),
                             text="费用报销工作指引适用范围",
                             intent="lookup",
                             kb_ids=["secret_kb"],
@@ -159,6 +168,7 @@ def test_external_intent_guardrails_and_memory_summary(
             return QueryPlanResult(
                 subqueries=[
                     PlannedSubquery(
+                        base_query_id=previous_id(payload),
                         text="费用报销工作指引适用范围",
                         intent="explain",
                         kb_ids=["finance"],
@@ -181,7 +191,7 @@ def test_external_intent_guardrails_and_memory_summary(
     # Valid planning with authorized KB
     cid, part = submit_with_cid(client, "费用报销工作指引适用范围")
     assert part["status"] == "evidence_only" and len(seen_plan_payloads) == 1
-    assert "授权知识库目录" in seen_plan_payloads[0]
+    assert json.loads(seen_plan_payloads[0])["kb_catalog"]
 
     # Multi-turn history exceeds 6 turns + batch size 4 (8 business turns = 16 messages) -> async batch memory summary
     for i in range(7):
@@ -192,7 +202,7 @@ def test_external_intent_guardrails_and_memory_summary(
 
     # Next turn receives memory_summary in planning payload
     _, _ = submit_with_cid(client, "再确认一下这个规定？", cid)
-    assert "会话记忆摘要：" in seen_plan_payloads[-1]
+    assert json.loads(seen_plan_payloads[-1])["summary"]
 
     # Unauthorized KB returned by external model -> safely downgraded to clarify (unclear)
     mode = "unauthorized_kb"

@@ -111,8 +111,16 @@ def _vector_hits(context, query, version_ids, allowed_ids):
     if provider is None or (
         provider.is_external
         and (
-            not context.can_send_query_externally
-            or not repository.all_embeddable(context, version_ids)
+            query.local_only
+            or query.embedding_restricted
+            or not context.can_send_query_externally
+            or (
+                query.source_refs
+                and not repository.allowed_groups(context, {"sources": query.source_refs}, "embed")
+            )
+            or not repository.all_embeddable(
+                context, list(set(version_ids) | set(query.pinned_versions))
+            )
         )
     ):
         degraded.append("embedding_disabled")
@@ -173,9 +181,15 @@ def retrieve_evidence(
     c = query.constraints
     with timing.span("authorization"):
         visible = repository.visible_documents(context)
+        if query.pinned_versions:
+            visible = [d for d in visible if query.pinned_versions.get(d.version_id) == d.revision]
+            if len(visible) != len(query.pinned_versions):
+                raise Failure(409)
+        else:
+            visible = narrow_documents(visible, query.text)
         docs = [
             d
-            for d in narrow_documents(visible, query.text)
+            for d in visible
             if d.kb_id in query.kb_ids
             and all(
                 v is None or getattr(d, k) == v

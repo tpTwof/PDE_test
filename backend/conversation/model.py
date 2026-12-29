@@ -22,6 +22,7 @@ class MemorySummary(Base):
     checkpoint_id: Mapped[str]
     summary: Mapped[str]
     summarized_count: Mapped[int]
+    source_refs: Mapped[list[dict] | None] = mapped_column(JSON)
 
 
 class Record(Base):

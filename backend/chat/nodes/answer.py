@@ -8,23 +8,32 @@ import httpx
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage
 from langgraph.runtime import Runtime
-from openai import OpenAIError
+from openai import APITimeoutError, OpenAIError
 
 from backend.auth.schema import RequestContext
 from backend.auth.service import recheck
+from backend.chat import query_context
 from backend.conversation import repository as conv_repo
-from backend.conversation.schema import DraftAnswerPart
+from backend.conversation.schema import Clarification, ClarificationOption, DraftAnswerPart
 from backend.conversation.service import authorize
 from backend.core import timing
-from backend.core.config import settings
+from backend.core.config import model_role, settings
 from backend.core.exceptions import Failure
+from backend.core.schema import new_id
 from backend.infrastructure.llm import stream_structured, structured
 from backend.infrastructure.verifier import verify
 from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.schema import RetrievalResult
 
-from ..access import check_lease, recheck_turn
+from ..access import check_lease
 from ..events import TurnDeltaEvent, channel, emit, progress
+from ..evidence_scope import (
+    authorize_scope,
+    message_sources,
+    recheck_scope,
+    recheck_summary,
+    reliable_excerpts,
+)
 from ..prompts.templates import MEMORY_SUMMARY, RAG_ANSWER, RAG_ANSWER_COMPACT
 from ..schema import (
     NON_RETRIEVAL_INTENTS,
@@ -146,16 +155,51 @@ async def retrieve_evidence(state: ChatState, runtime: Runtime[RequestContext]) 
     return {"retrievals": retrievals, "traces": traces}
 
 
+def _clarification_options(ctx, docs, versions, field):
+    groups = {}
+    for doc in docs:
+        groups.setdefault(getattr(doc, field), []).append(versions[doc.version_id])
+    allowed = knowledge.allowed_groups(ctx, groups, "generate")
+    embeddable = (
+        knowledge.allowed_groups(ctx, groups, "embed") if ctx.can_send_query_externally else set()
+    )
+    return [
+        {
+            "id": new_id(),
+            "label": label,
+            "delta": {field: label},
+            "versions": {r.version_id: r.revision for r in refs},
+            "refs": [r.model_dump() for r in refs],
+            "external_allowed": label in allowed,
+            "embedding_allowed": label in embeddable,
+        }
+        for label, refs in sorted(groups.items())
+        if label.strip() and len(label) <= 200
+    ]
+
+
 def evaluate_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
+    contexts = list(state.get("clarification_contexts", []))
+    by_id = {c["id"]: c for c in contexts}
+    resolved_ids = {c["id"] for c in state.get("resolved_contexts", [])}
+    legacy_id = state.get("resolving_id")
+    if legacy_id and not resolved_ids and not any(q.plan_invalid for q in state["queries"]):
+        resolved_ids.add(legacy_id)
+    contexts = [c for c in contexts if c["id"] not in resolved_ids]
     decisions: list[EvidenceDecision] = []
     parts: list[DraftAnswerPart] = []
     raw_text = state["messages"][-1].text.strip()
     catalog = None
     for q in state["queries"]:
+        resolving = by_id.get(
+            q.base_query_id or (legacy_id if len(state["queries"]) == 1 else None)
+        )
         c = q.constraints
         result = state["retrievals"].get(q.part_no, RetrievalResult())
         refs = result.refs
-        choices = None
+        options = []
+        field = None
+        clarification = None
         status = "no_evidence"
         text = "在你当前可查阅的资料中没有找到与该问题直接相关的依据。请核对文件编号或补充更具体的查询条件。"
         if q.intent == "unclear":
@@ -178,19 +222,65 @@ def evaluate_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dic
             ):
                 status = "clarify"
                 if len(factories) > 1 and len({(d.topic, d.kind) for d in docs}) == 1:
-                    choices = factories
+                    field = "factory"
                     text = "有多份不同工厂的版本符合条件，你要查哪个工厂的版本？"
                 else:
-                    choices = [d.document_no for d in docs]
+                    field = "document_no"
                     text = "有多份文件符合条件，请指定需要查询的文件编号。"
+                options = _clarification_options(runtime.context, docs, versions, field)
+                if len(options) < 2:
+                    options = []
+                    text = "现有资料无法唯一区分，请补充版本或重述完整问题。"
             else:
                 chosen = _select_context_refs(result)
                 decisions.append(
                     EvidenceDecision(part_no=q.part_no, outcome="sufficient", refs=chosen)
                 )
                 continue
+        if status == "clarify":
+            if q.plan_invalid and resolving:
+                options = resolving["options"]
+                item = resolving
+            elif not q.plan_invalid:
+                saved = q.model_dump()
+                if not runtime.context.can_send_query_externally:
+                    saved["local_only"] = True
+                item = {
+                    "id": new_id(),
+                    "turn_id": state["turn_id"],
+                    "epoch": state.get("topic_epoch", 1),
+                    "query": saved,
+                    "field": field,
+                    "options": options,
+                    "complete": {v for o in options for v in o["versions"]}
+                    == {r.version_id for r in refs},
+                    "prompt": text,
+                }
+                if (
+                    resolving
+                    and resolving["field"] == field
+                    and resolving["query"]["constraints"] == item["query"]["constraints"]
+                    and [o["versions"] for o in resolving["options"]]
+                    == [o["versions"] for o in options]
+                ):
+                    text = item["prompt"] = "仍无法唯一区分，请指定文件编号或重述完整问题。"
+                contexts.append(item)
+            if options:
+                clarification = Clarification(
+                    id=item["id"],
+                    options=[ClarificationOption(id=o["id"], label=o["label"]) for o in options],
+                )
+        choices = [o["label"] for o in options] or None
         parts.append(
             DraftAnswerPart(
+                clarification=clarification,
+                reason_code=(
+                    "plan_invalid"
+                    if q.plan_invalid
+                    else "no_visible_evidence"
+                    if status == "no_evidence"
+                    else None
+                ),
                 part_no=q.part_no,
                 status=status,
                 text=text,
@@ -207,7 +297,7 @@ def evaluate_evidence(state: ChatState, runtime: Runtime[RequestContext]) -> dic
                 refs=refs if choices else [],
             )
         )
-    return {"parts": parts, "decisions": decisions}
+    return {"parts": parts, "decisions": decisions, "clarification_contexts": contexts}
 
 
 def _format_evidence_block(cand_items: list) -> str:
@@ -216,19 +306,6 @@ def _format_evidence_block(cand_items: list) -> str:
         header = f"[{idx}] 《{doc.title}》（{doc.document_no} {doc.version}，{ev.location.label}）"
         blocks.append(f"{header}\n{ev.original[:MAX_CONTEXT_CHARS]}")
     return "\n\n".join(blocks)
-
-
-def _authorized_candidates(ctx, refs):
-    recheck_turn(ctx)
-    items = [(ref, *knowledge.read_evidence(ctx, ref)) for ref in refs]
-    try:
-        knowledge.verify_access(ctx, refs, "generate")
-    except Failure as exc:
-        if exc.status != 404:
-            raise
-        knowledge.verify_access(ctx, refs, "read")
-        return items, False
-    return items, True
 
 
 def _cited_items(reply, items):
@@ -241,26 +318,68 @@ def _cited_items(reply, items):
     return list(cited.values())
 
 
-def _recheck_generation(ctx, refs):
-    recheck_turn(ctx)
-    knowledge.verify_access(ctx, refs, "generate")
+def _scoped_question(q: Subquery) -> str:
+    if not q.scope_label:
+        return q.text
+    return f"{q.text}\n本项已限定范围为 {q.scope_label}。仅回答本项，不推断其他范围的资料是否存在。"
 
 
-async def _synthesize(ctx, question, q, refs, result, trace):
+async def _review(ctx, q, reply, cited, scope, trace, *, correction=False):
+    started = perf_counter()
+    try:
+        async with (
+            asyncio.timeout(model_role("verifier").timeout),
+            timing.slot(_verification_slots, "verify_wait"),
+        ):
+            with timing.span("verify_recheck"):
+                await asyncio.to_thread(recheck_scope, ctx, scope)
+            with timing.span("verify"):
+                outcome = await verify(
+                    _scoped_question(q),
+                    reply.answer,
+                    [
+                        f"《{doc.title}》（{doc.document_no} {doc.version}，{ev.location.label}）\n"
+                        f"{ev.original[:MAX_CONTEXT_CHARS]}"
+                        for _, doc, ev in cited
+                    ],
+                    external_authorized=scope.external,
+                    **({"correction": True} if correction else {}),
+                )
+    except TimeoutError:
+        outcome = "unavailable"
+    timing.mark("verify_result", outcome=outcome)
+    trace.verification_status = outcome
+    trace.verification_elapsed_ms += int((perf_counter() - started) * 1000)
+    return outcome
+
+
+def _transport_failure(exc):
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException, APITimeoutError)):
+        return "generation_timeout"
+    if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+        return "provider_rate_limited"
+    return "generation_unavailable"
+
+
+async def _synthesize(ctx, q, refs, result, trace):
     number = q.part_no
     base = {"part_no": number, "mode": result.mode}
     reason = ""
-    cited = []
+    with timing.span("evidence_recheck"):
+        scope = await asyncio.to_thread(authorize_scope, ctx, q, refs, result)
     instruction = RAG_ANSWER_COMPACT if settings.compact_answer_prompt else RAG_ANSWER
     for attempt in (1, 2):
         timing.branch(number, attempt)
+        cited = []
         seq = 0
         checked_at = 0.0
 
         async def send(text, attempt=attempt):
             nonlocal seq, checked_at
+            if not seq and q.scope_label:
+                text = f"【{q.scope_label}】\n{text}"
             if perf_counter() - checked_at >= 0.5:
-                await asyncio.to_thread(_recheck_generation, ctx, refs)
+                await asyncio.to_thread(recheck_scope, ctx, scope)
                 checked_at = perf_counter()
             for offset in range(0, len(text), 512):
                 seq += 1
@@ -272,28 +391,28 @@ async def _synthesize(ctx, question, q, refs, result, trace):
 
         async with timing.slot(_generation_slots, "generate_wait"):
             with timing.span("evidence_recheck"):
-                items, allowed = await asyncio.to_thread(_authorized_candidates, ctx, refs)
-            if not allowed:
-                if attempt > 1:
-                    raise Failure(404)
-                reason = "generation_disabled"
-                break
+                if scope.blocked:
+                    reason = scope.blocked
+                    break
+                await asyncio.to_thread(recheck_scope, ctx, scope)
+                items = scope.candidates
             with timing.span("generate_prepare"):
-                payload = (
-                    f"用户原问题：{question}\n检索子问：{q.text}\n\n"
-                    f"候选证据：\n{_format_evidence_block(items)}"
-                )
+                payload = f"检索子问：{_scoped_question(q)}\n\n候选证据：\n{_format_evidence_block(items)}"
                 if attempt == 2:
                     trace.retry_count = 1
                     payload += (
                         "\n上次输出未通过"
-                        + ("事实核验" if reason == "verification_failed" else "结构校验")
-                        + "，请重新对照原文作答，无法确认时拒答。"
+                        + {
+                            "verification_failed": "事实核验，请重新核对每项事实和例外",
+                            "citation_invalid": "引用校验，肯定回答的 cited_indices 必须非空且为本次候选范围内的正整数",
+                            "generation_invalid": "结构校验，请返回 answerable 布尔值、非空 answer 和 cited_indices 数组",
+                        }[reason]
+                        + "。无法确认时请拒答。"
                     )
             if attempt == 1:
                 await progress("generating", "正在生成回答", number, attempt)
             try:
-                async with asyncio.timeout(settings.deepseek_timeout):
+                async with asyncio.timeout(model_role("generation").timeout):
                     with timing.span("generate", input_chars=len(payload) + len(instruction)):
                         if channel.get() is None:
                             reply = await structured(RagAnswerResult, instruction, payload)
@@ -302,71 +421,49 @@ async def _synthesize(ctx, question, q, refs, result, trace):
                                 RagAnswerResult, instruction, payload, send
                             )
                 await progress("checking", "正在核对引用与回答格式", number, attempt)
-                if not reply.answer.strip():
-                    raise ValueError("Blank answer")
-            except (OpenAIError, TimeoutError, httpx.HTTPError):
-                reason = "generation_failed"
+            except (OpenAIError, TimeoutError, httpx.HTTPError, RuntimeError) as exc:
+                reason = _transport_failure(exc)
                 break
             except (ValueError, OutputParserException):
                 reply = None
-                reason = "generation_failed"
+                reason = "generation_invalid"
 
         if reply is not None:
             with timing.span("citation_check"):
                 cited = _cited_items(reply, items)
-            if not reply.answerable or not cited:
-                await progress(
-                    "checking",
-                    "缺少有效依据，无法回答",
-                    number,
-                    attempt,
-                    state="refused",
-                    reset=True,
-                    reason="no_evidence",
-                )
-                return DraftAnswerPart(
-                    **base,
-                    status="no_evidence",
-                    text="当前资料中没有足够依据，无法回答该问题。请补充更具体的问题或文件编号。",
-                    degraded=result.degraded,
-                )
-            await progress("verifying", "正在核验回答与原文的一致性", number, attempt)
-            start = perf_counter()
-            try:
-                async with (
-                    asyncio.timeout(settings.verifier_timeout),
-                    timing.slot(_verification_slots, "verify_wait"),
-                ):
-                    # The policy may have changed while waiting for a verification slot.
-                    with timing.span("verify_recheck"):
-                        await asyncio.to_thread(_recheck_generation, ctx, refs)
-                    with timing.span("verify"):
-                        trace.verification_status = await verify(
-                            q.text,
-                            reply.answer,
-                            [
-                                f"《{doc.title}》（{doc.document_no} {doc.version}，{ev.location.label}）\n"
-                                f"{ev.original[:MAX_CONTEXT_CHARS]}"
-                                for _, doc, ev in cited
-                            ],
-                            external_authorized=ctx.can_send_query_externally,
-                        )
-            except TimeoutError:
-                trace.verification_status = "unavailable"
-            timing.mark("verify_result", outcome=trace.verification_status)
-            trace.verification_elapsed_ms += int((perf_counter() - start) * 1000)
-            if trace.verification_status == "supported":
-                return DraftAnswerPart(
-                    **base,
-                    status="answered",
-                    text=reply.answer.strip(),
-                    refs=[r for r, _, _ in cited],
-                    degraded=result.degraded,
-                )
-            if trace.verification_status == "unavailable":
-                reason = "verification_unavailable"
+            if not reply.answerable and (not reply.cited_indices or cited):
+                reason = "insufficient_support"
                 break
-            reason = "verification_failed"
+            if not cited:
+                reason = "citation_invalid"
+            else:
+                await progress("verifying", "正在核验回答与原文的一致性", number, attempt)
+                verdict = await _review(ctx, q, reply, cited, scope, trace)
+                if verdict == "invalid" and not trace.retry_count:
+                    trace.retry_count = 1
+                    await progress(
+                        "verifying", "正在重新核验（1/1）", number, attempt, state="retry"
+                    )
+                    verdict = await _review(ctx, q, reply, cited, scope, trace, correction=True)
+                if verdict == "supported":
+                    await asyncio.to_thread(recheck_scope, ctx, scope)
+                    return DraftAnswerPart(
+                        **base,
+                        status="answered",
+                        text=reply.answer.strip(),
+                        refs=[r for r, _, _ in cited],
+                        degraded=result.degraded,
+                    )
+                if verdict in {"unavailable", "invalid", "rate_limited"}:
+                    reason = (
+                        "provider_rate_limited"
+                        if verdict == "rate_limited"
+                        else "verification_unavailable"
+                    )
+                    break
+                reason = "verification_failed"
+                if trace.retry_count:
+                    break
 
         if attempt == 1:
             label = "语义核验" if reason == "verification_failed" else "格式校验"
@@ -380,37 +477,58 @@ async def _synthesize(ctx, question, q, refs, result, trace):
                 reason=reason,
             )
 
+    insufficient = reason == "insufficient_support"
+    excerpts = await asyncio.to_thread(
+        reliable_excerpts, ctx, q, scope, result, cited, require_row=insufficient
+    )
     await progress(
         "checking",
-        {
-            "verification_unavailable": "核验暂不可用，正在返回原文",
-            "verification_failed": "核验未通过，正在返回原文",
-            "generation_disabled": "正在返回授权原文",
-            "generation_failed": "生成失败，正在返回原文",
-        }[reason],
+        "正在返回授权原文" if excerpts else "未找到可核对的原文",
         number,
         attempt,
-        state="fallback",
+        state="refused" if insufficient and not excerpts else "fallback",
         reset=True,
         reason=reason,
     )
-    # A model citation identifies a relevant passage, never a verified answer.
-    # Only use the current authorized candidate list, including after a retry.
-    preferred = {ref.evidence_id: i for i, (ref, _, _) in enumerate(cited)}
-    ref, _, evidence = min(
-        items, key=lambda item: preferred.get(item[0].evidence_id, len(preferred))
+    if not excerpts:
+        message = {
+            "insufficient_support": "当前资料中没有足够依据，无法回答该问题",
+            "external_query_disabled": "当前环境未开启外部生成",
+            "document_external_restricted": "相关资料受外发策略限制",
+            "generation_timeout": "模型响应超时",
+            "provider_rate_limited": "模型服务繁忙",
+            "generation_unavailable": "暂时无法连接生成服务",
+            "generation_invalid": "模型返回的格式异常",
+            "citation_invalid": "无法核对模型引用",
+            "verification_unavailable": "暂时无法核验生成内容",
+            "verification_failed": "生成内容未通过原文核验",
+        }[reason]
+        return DraftAnswerPart(
+            **base,
+            status="no_evidence",
+            text=message
+            + ("。请补充查询条件。" if insufficient else "，且未找到可核对的相关原文。"),
+            reason_code=reason,
+            degraded=result.degraded,
+        )
+    originals = list(dict.fromkeys(ev.original for _, ev in excerpts))
+    per_source = (MAX_CONTEXT_CHARS - 2 * (len(originals) - 1)) // len(originals)
+    legacy = (
+        reason
+        if reason.startswith("verification_")
+        else ("generation_disabled" if scope.blocked else "generation_failed")
     )
     return DraftAnswerPart(
         **base,
         status="evidence_only",
-        text=evidence.original[:MAX_CONTEXT_CHARS],
-        refs=[ref],
-        degraded=[*result.degraded, reason],
+        text="\n\n".join(text[:per_source] for text in originals),
+        refs=[ref for ref, _ in excerpts],
+        reason_code=reason,
+        degraded=result.degraded if insufficient else [*result.degraded, legacy],
     )
 
 
 async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
-    question = state["messages"][-1].text.strip()
     ready = {p.part_no: p for p in state.get("parts", [])}
     traces = {t.part_no: t.model_copy(deep=True) for t in state["traces"]}
     decisions = {d.part_no: d for d in state["decisions"]}
@@ -423,41 +541,76 @@ async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) ->
         timing.branch(n)
         async with timing.slot(slots, "turn_generate_wait"):
             return await _synthesize(
-                runtime.context, question, q, decisions[n].refs, state["retrievals"][n], traces[n]
+                runtime.context, q, decisions[n].refs, state["retrievals"][n], traces[n]
             )
 
     parts = await _parallel(generate(q) for q in state["queries"])
+    if (
+        len(parts) == 1
+        and not state["queries"][0].scope_label
+        and parts[0].status == "no_evidence"
+        and parts[0].reason_code
+        in {
+            "generation_timeout",
+            "provider_rate_limited",
+            "generation_unavailable",
+            "generation_invalid",
+            "citation_invalid",
+            "verification_unavailable",
+            "verification_failed",
+        }
+    ):
+        raise Failure(503, parts[0].text)
     return {"parts": parts, "traces": list(traces.values())}
 
 
 async def finish(state: ChatState, runtime: Runtime[RequestContext]) -> dict:
     queries = state["queries"]
     parts_by_no = {p.part_no: p for p in state["parts"]}
-    ordered_parts = [parts_by_no[q.part_no] for q in queries]
+    ordered_parts = []
+    for q in queries:
+        part = parts_by_no[q.part_no]
+        if q.scope_label:
+            part = part.model_copy(update={"text": f"【{q.scope_label}】\n{part.text}"})
+        ordered_parts.append(part)
     turn_id = state["turn_id"]
+    local = bool(state.get("local_only") or any(q.local_only for q in queries))
+    human = state["messages"][-1]
+    human = human.model_copy(
+        update={
+            "additional_kwargs": {
+                **human.additional_kwargs,
+                "local_only": local,
+                "external_allowed": runtime.context.can_send_query_externally and not local,
+            }
+        }
+    )
     assistant_message = AIMessage(
         content="\n\n".join(p.text for p in ordered_parts),
         additional_kwargs={
             "turn_id": turn_id,
-            # Only synthesized answers passed the generation policy check for all candidates.
-            # Mixed turns are withheld as a whole; prior versions are checked on reserve.
-            "generated_for_external_use": all(p.status == "answered" for p in ordered_parts),
+            "sources": await asyncio.to_thread(
+                message_sources, runtime.context, queries, state["decisions"], ordered_parts
+            ),
         },
     )
 
     turn_role = classify_turn_role(queries)
     turn_roles = {**state.get("turn_roles", {}), turn_id: turn_role}
 
-    if state.get("context_relation") == "interlude" and turn_role != "business":
-        pending_clarifications = list(state.get("pending_clarifications", []))
-    else:
-        pending_clarifications = [q for q in queries if parts_by_no[q.part_no].status == "clarify"]
+    pending_clarifications = [
+        Subquery.model_validate(c["query"]) for c in state.get("clarification_contexts", [])
+    ]
 
     updates: dict = {
-        "messages": [assistant_message],
+        "parts": ordered_parts,
+        "messages": [human, assistant_message],
         "turn_roles": turn_roles,
         "pending_clarifications": pending_clarifications,
     }
+    updates["query_contexts"] = await asyncio.to_thread(
+        query_context.remember, state, runtime.context
+    )
 
     existing_traces = {t.part_no: t for t in state.get("traces", [])}
     final_traces: list[AnswerPartTrace] = []
@@ -483,8 +636,10 @@ class _SummaryRequest:
     conversation_id: str
     checkpoint_id: str
     context: RequestContext
-    payload: str
+    messages: list
+    summary: str
     archive_end: int
+    source_refs: list[dict]
     turn_id: str | None = None
 
 
@@ -493,10 +648,23 @@ _MEMORY_TASKS: dict[str, asyncio.Task[None]] = {}
 _LATEST: dict[str, _SummaryRequest] = {}
 
 
-def _still_current(request: _SummaryRequest) -> bool:
+def _summary_input(request: _SummaryRequest):
     recheck(request.context)
     thread = authorize(request.context, request.conversation_id)
-    return thread.checkpoint_id == request.checkpoint_id
+    if thread.checkpoint_id != request.checkpoint_id:
+        return None
+    refs = list(request.source_refs)
+    lines = _format_history_lines(request.messages, request.context, source_refs=refs)
+    if not lines:
+        return None
+    parts = []
+    if request.summary:
+        parts.append(f"已有记忆摘要：{request.summary}")
+    parts.append("需要归档的较早对话：\n" + "\n".join(lines))
+    unique = {(r["version_id"], r["revision"], r["evidence_id"]): r for r in refs}
+    sources = list(unique.values())
+    recheck_summary(request.context, sources)
+    return "\n\n".join(parts), sources
 
 
 async def _summarize_memory_bg(thread_id: str) -> None:
@@ -504,9 +672,11 @@ async def _summarize_memory_bg(thread_id: str) -> None:
         while request := _LATEST.pop(thread_id, None):
             try:
                 with timing.summary(request.context.request_id, request.turn_id):
-                    if not await asyncio.to_thread(_still_current, request):
+                    prepared = await asyncio.to_thread(_summary_input, request)
+                    if not prepared:
                         continue
-                    res = await structured(MemorySummaryResult, MEMORY_SUMMARY, request.payload)
+                    payload, refs = prepared
+                    res = await structured(MemorySummaryResult, MEMORY_SUMMARY, payload)
                     if res.summary.strip():
                         await asyncio.to_thread(
                             conv_repo.save_memory_if_idle,
@@ -514,6 +684,7 @@ async def _summarize_memory_bg(thread_id: str) -> None:
                             request.checkpoint_id,
                             res.summary.strip(),
                             request.archive_end,
+                            refs,
                         )
             except Exception as exc:  # noqa: BLE001 - optional work must not fail the turn
                 logger.warning("memory summary skipped: %s", type(exc).__name__)
@@ -529,7 +700,7 @@ def schedule_memory_summary(
     context: RequestContext,
     state: dict,
 ) -> None:
-    if not context.can_send_query_externally:
+    if model_role("summary").is_external and not context.can_send_query_externally:
         return
     roles = state.get("turn_roles", {})
     if roles.get(state.get("turn_id")) != "business":
@@ -543,13 +714,16 @@ def schedule_memory_summary(
     end = min(len(messages) - MAX_HISTORY_MESSAGES, start + MAX_ARCHIVE_MESSAGES)
     if end - start < MEMORY_SUMMARY_BATCH_SIZE:
         return
-    parts = []
     summary = state.get("memory_summary", "").strip()
-    if summary:
-        parts.append(f"已有记忆摘要：{summary}")
-    parts.append("需要归档的较早对话：\n" + "\n".join(_format_history_lines(messages[start:end])))
     _LATEST[thread_id] = _SummaryRequest(
-        conversation_id, checkpoint_id, context, "\n\n".join(parts), end, state.get("turn_id")
+        conversation_id,
+        checkpoint_id,
+        context,
+        messages[start:end],
+        summary,
+        end,
+        list(state.get("memory_refs", [])) if summary else [],
+        state.get("turn_id"),
     )
     if thread_id not in _MEMORY_TASKS:
         _MEMORY_TASKS[thread_id] = asyncio.create_task(_summarize_memory_bg(thread_id))

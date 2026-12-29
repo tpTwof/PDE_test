@@ -12,6 +12,7 @@ export function useChat() {
     [cursor, setCursor] = useState<string>();
   const [cid, setCid] = useState<string>(),
     [turns, setTurns] = useState<T["Turn"][]>([]);
+  const [activeIds, setActiveIds] = useState<string[]>();
   const [error, setError] = useState(""),
     [retry, setRetry] = useState<Retry>();
   const [drafts, setDrafts] = useState<Record<number, string>>({});
@@ -52,10 +53,21 @@ export function useChat() {
     void refresh();
     return () => controller.current?.abort();
   }, []);
+  async function readHistory(id: string) {
+    const all: T["Turn"][] = [];
+    let page;
+    do {
+      page = await api.listTurns(id, page?.next_cursor);
+      all.push(...page.items);
+    } while (page.next_cursor);
+    setTurns(all);
+    setActiveIds(page.active_clarification_ids);
+  }
   async function open(id?: string) {
     if (loading || pending) return;
     setCid(id);
     setTurns([]);
+    setActiveIds(undefined);
     setLogs({});
     setInput("");
     setError("");
@@ -63,13 +75,7 @@ export function useChat() {
     if (!id) return;
     setLoading(true);
     try {
-      const all: T["Turn"][] = [];
-      let page;
-      do {
-        page = await api.listTurns(id, page?.next_cursor);
-        all.push(...page.items);
-      } while (page.next_cursor);
-      setTurns(all);
+      await readHistory(id);
     } catch (e) {
       setCid(undefined);
       fail(e);
@@ -78,11 +84,15 @@ export function useChat() {
       setLoading(false);
     }
   }
-  async function ask(question: string, previous?: Retry) {
+  async function ask(
+    question: string,
+    selection?: T["ChatRequest"]["selection"],
+    previous?: Retry,
+  ) {
     question = question.trim();
     if (!question || pending || loading || controller.current) return;
     const { request, key } = previous ?? {
-      request: { question, conversation_id: cid },
+      request: { question, conversation_id: cid, selection },
       key: crypto.randomUUID(),
     };
     const abort = new AbortController();
@@ -145,6 +155,7 @@ export function useChat() {
             break;
           case "done":
             receivedDone = true;
+            setActiveIds(frame.data.active_clarification_ids);
             add({
               question,
               conversation_id: start!.conversation_id,
@@ -179,7 +190,23 @@ export function useChat() {
         for (const delay of [0, 150, 350, 750, 1500]) {
           if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
           try {
-            add(await api.getTurn(start.turn_id));
+            const recovered = await api.getTurn(start.turn_id);
+            add(recovered);
+            // A recovered turn alone cannot attest to other pending subquestions.
+            setActiveIds([]);
+            try {
+              const page = await api.listTurns(recovered.conversation_id);
+              setActiveIds(page.active_clarification_ids);
+            } catch (refreshError) {
+              if (
+                refreshError instanceof api.ApiError &&
+                [401, 403, 404].includes(refreshError.status)
+              ) {
+                setTurns([]);
+                setCid(undefined);
+              }
+              fail(refreshError);
+            }
             return;
           } catch (recovery) {
             if (recovery instanceof api.ApiError) {
@@ -196,14 +223,33 @@ export function useChat() {
           }
         }
       }
-      if (abort.signal.aborted) {
-        setInput((draft) => restoreDraft(draft, question));
+      if (
+        request.selection &&
+        cid &&
+        e instanceof api.ApiError &&
+        [403, 404, 409].includes(e.status)
+      ) {
+        setActiveIds([]);
+        fail(e);
+        try {
+          await readHistory(cid);
+          if (e.status === 409)
+            setError("选择已失效或会话有更新，请重新选择或补充完整问题。");
+        } catch (refreshError) {
+          setTurns([]);
+          setCid(undefined);
+          fail(refreshError);
+        }
+      } else if (abort.signal.aborted) {
+        if (!request.selection)
+          setInput((draft) => restoreDraft(draft, question));
         setError("已停止回答");
       } else {
         fail(e);
         if (!(e instanceof api.ApiError) || e.status >= 500)
           setRetry({ request, key });
-        else setInput((draft) => restoreDraft(draft, question));
+        else if (!request.selection)
+          setInput((draft) => restoreDraft(draft, question));
       }
     } finally {
       if (clock) {
@@ -239,11 +285,14 @@ export function useChat() {
     refresh,
     cid,
     turns,
+    activeIds,
     open,
     ask,
     error,
     fail,
     retry,
+    retryLast: () =>
+      retry && ask(retry.request.question, retry.request.selection, retry),
     input,
     setInput,
     pending,

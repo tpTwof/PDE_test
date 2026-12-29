@@ -214,6 +214,12 @@ def _turn_entry(row, state):
     return row, question, result
 
 
+def active_ids(state: dict) -> list[str]:
+    if not state.get("scoped_memory"):
+        return []
+    return [c["id"] for c in state.get("clarification_contexts", [])]
+
+
 class Conversations:
     def __init__(self, graph: CompiledStateGraph) -> None:
         self.graph = graph
@@ -266,27 +272,57 @@ class Conversations:
                 rows = repo.page_records(cid, cursor, limit + 1)
                 return (
                     thread.thread_id,
+                    thread.checkpoint_id,
                     rows[:limit],
                     rows[limit - 1].turn_id if len(rows) > limit else None,
                 )
 
-        thread_id, page, next_cursor = await asyncio.to_thread(read_page)
+        thread_id, latest, page, next_cursor = await asyncio.to_thread(read_page)
         entries = []
+        active = None
         for row in page:
             snapshot = await self.graph.aget_state(config(thread_id, row.checkpoint_id))
             entries.append(_turn_entry(row, snapshot.values))
+            if row.checkpoint_id == latest:
+                active = active_ids(snapshot.values)
+        if active is None:
+            active = active_ids((await self.graph.aget_state(config(thread_id, latest))).values)
         items = await asyncio.to_thread(_assemble_page, context, cid, entries)
-        return TurnPageResponse(items=items, next_cursor=next_cursor)
+        return TurnPageResponse(
+            items=items, next_cursor=next_cursor, active_clarification_ids=active
+        )
 
     async def reserve_turn(
         self, context: RequestContext, request: ChatRequest, idempotency_key: str
     ) -> TurnReservation | Turn:
+        # Fetch the immutable committed checkpoint outside the write transaction.
+        # Recheck the pointer under the thread lock, after the replay fast path.
+        if request.selection:
+            if not request.conversation_id:
+                raise Failure(409)
+            current = await asyncio.to_thread(authorize, context, request.conversation_id)
+            if not current.checkpoint_id:
+                raise Failure(409)
+            snapshot = await self.graph.aget_state(config(current.thread_id, current.checkpoint_id))
+
+        def check_selection(thread):
+            from backend.chat.nodes.intent import validate_selection
+
+            if current.checkpoint_id != thread.checkpoint_id:
+                raise Failure(409)
+            try:
+                validate_selection(snapshot.values, request.selection, context)
+            except ValueError:
+                raise Failure(409) from None
+
         def reserve():
             with database(write=True):
                 recheck(context)
                 if request.conversation_id:
                     authorize(context, request.conversation_id)
-                return repo.reserve_turn(context.user.user_id, request, idempotency_key)
+                return repo.reserve_turn(
+                    context.user.user_id, request, idempotency_key, check_selection=check_selection
+                )
 
         # A cancellation must not abandon an in-flight reservation.
         item = await to_thread.run_sync(reserve)

@@ -5,27 +5,16 @@ import { getCitation, type Types } from "../../api/client";
 import { Dialog } from "../../components/Dialog";
 import { Mark } from "../../components/Mark";
 
-const DEGRADED_LABELS: Record<Types["AnswerPart"]["degraded"][number], string> = {
-  reranker_unavailable: "精排暂不可用，已使用融合排序",
-  reranker_failed: "精排异常，已使用融合排序",
-  reranker_timeout: "精排超时，已使用融合排序",
-  verification_failed: "回答未通过核验，展示原文",
-  verification_unavailable: "核验暂不可用，展示原文",
-  embedding_disabled: "未启用向量检索（已回退关键词）",
-  embedding_failed: "向量检索异常（已回退关键词）",
-  index_unavailable: "向量索引未就绪（已回退关键词）",
-  generation_disabled: "未启用模型生成（展示原文）",
-  generation_failed: "模型生成异常（展示原文）",
-};
+import { choicesFor, noticesFor } from "./answers";
 
 export function Answer({
   part,
   ask,
-  active,
+  choices,
 }: {
   part: Types["AnswerPart"];
-  ask: (choice: string) => void;
-  active: boolean;
+  ask: (choice: string, selection?: Types["ChatRequest"]["selection"]) => void;
+  choices: ReturnType<typeof choicesFor>;
 }) {
   const [preview, setPreview] = useState<Types["CitationPreview"]>(),
     [error, setError] = useState(false),
@@ -37,9 +26,14 @@ export function Answer({
     setError(false);
   }
   function previewSource(id: string) {
-    void previews.load(() => getCitation(id), setPreview, () => setError(true));
+    void previews.load(
+      () => getCitation(id),
+      setPreview,
+      () => setError(true),
+    );
   }
   const isDirectReply = part.status === "direct_reply";
+  const notices = noticesFor(part);
   return (
     <div className={isDirectReply ? "answer directReply" : "answer"}>
       <Mark size={30} />
@@ -47,17 +41,21 @@ export function Answer({
         {part.status === "evidence_only" && (
           <span className="partTag">相关原文</span>
         )}
-        {!isDirectReply && part.degraded.length > 0 && (
+        {!isDirectReply && notices.length > 0 && (
           <div className="degraded" role="status">
-            {part.degraded.map((d) => DEGRADED_LABELS[d] ?? d).join(" · ")}
+            {notices.join(" · ")}
           </div>
         )}
         <div className="text">{part.text}</div>
-        {!isDirectReply && active && part.choices && (
+        {choices.length > 0 && (
           <div className="choices">
-            {part.choices.map((c) => (
-              <button key={c} onClick={() => ask(c)}>
-                {c}
+            {choices.map(({ label, selection }, i) => (
+              <button
+                type="button"
+                key={selection?.option_id ?? i}
+                onClick={() => ask(label, selection)}
+              >
+                {label}
               </button>
             ))}
           </div>

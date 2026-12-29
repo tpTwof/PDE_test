@@ -608,6 +608,7 @@ export interface components {
         ChatRequest: {
             question: string;
             conversation_id?: string;
+            selection?: components["schemas"]["Selection"];
         };
         /** @description label 为可读位置。DOCX 章节可缺，表行同时给出表号和数据行号。P5 扩展按格式填写 */
         EvidenceLocation: {
@@ -651,6 +652,9 @@ export interface components {
             /** @enum {string} */
             mode: "none" | "exact" | "keyword" | "hybrid";
             degraded: ("embedding_disabled" | "embedding_failed" | "generation_disabled" | "generation_failed" | "index_unavailable" | "reranker_unavailable" | "reranker_timeout" | "reranker_failed" | "verification_failed" | "verification_unavailable")[];
+            clarification?: components["schemas"]["Clarification"];
+            /** @enum {string} */
+            reason_code?: "no_visible_evidence" | "insufficient_support" | "plan_invalid" | "external_query_disabled" | "document_external_restricted" | "generation_timeout" | "provider_rate_limited" | "generation_unavailable" | "generation_invalid" | "citation_invalid" | "verification_failed" | "verification_unavailable";
         } & (unknown & unknown);
         /** @description SSE start，标识已接收请求 */
         TurnStartedEvent: {
@@ -662,6 +666,7 @@ export interface components {
         TurnCompletedEvent: {
             turn_id: string;
             part_count: number;
+            active_clarification_ids?: string[];
         };
         /** @description 仅返回提交成功的完整轮次 */
         Turn: {
@@ -844,6 +849,7 @@ export interface components {
         TurnPageResponse: {
             items: components["schemas"]["Turn"][];
             next_cursor?: string;
+            active_clarification_ids?: string[];
         };
         /** @description 最后一页省略 next_cursor */
         KnowledgeBasePageResponse: {
@@ -986,6 +992,18 @@ export interface components {
             attempt: number;
             seq: number;
             delta: string;
+        };
+        Selection: {
+            clarification_id: string;
+            option_id: string;
+        };
+        ClarificationOption: {
+            id: string;
+            label: string;
+        };
+        Clarification: {
+            id: string;
+            options: components["schemas"]["ClarificationOption"][];
         };
     };
     responses: {

@@ -45,6 +45,10 @@ def _config_version():
         "generation_per_turn",
     )
     values = {k: getattr(settings, k) for k in keys}
+    for prefix in ("planner_llm", "generation_llm", "summary_llm", "router_llm", "verifier"):
+        for suffix in ("provider", "model", "is_external", "timeout"):
+            key = f"{prefix}_{suffix}"
+            values[key] = getattr(settings, key)
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
 
 

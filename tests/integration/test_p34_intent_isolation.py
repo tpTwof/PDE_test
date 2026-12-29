@@ -21,6 +21,7 @@ from backend.core.config import settings
 from backend.core.database import database
 from backend.core.schema import new_id
 from backend.knowledge_base.model import Version
+from tests.mock_llm import changes, previous_id
 
 API = "/api/v1"
 spec = json.loads(Path("docs/api/openapi.json").read_text("utf8"))
@@ -32,9 +33,7 @@ def validate(name: str, data: dict) -> None:
     ).validate(data)
 
 
-def ask_parts(
-    client: TestClient, q: str, cid: str | None = None
-) -> tuple[dict, list[dict], dict]:
+def ask_parts(client: TestClient, q: str, cid: str | None = None) -> tuple[dict, list[dict], dict]:
     body: dict[str, str] = {"question": q}
     if cid:
         body["conversation_id"] = cid
@@ -134,12 +133,12 @@ def test_clarification_interlude_freeze_and_recovery(
     async def fake_l2(schema: type, instruction: str, payload: str):
         if schema is QueryPlanResult:
             seen_payloads.append(payload)
-            current_q = payload.split("当前用户提问：")[-1]
+            current_q = json.loads(payload)["question"]
             if "那份怎么查" in current_q:
                 return QueryPlanResult(
-                    context_relation="follow_up",
                     subqueries=[
                         PlannedSubquery(
+                            base_query_id=previous_id(payload),
                             text="那份怎么查",
                             intent="unclear",
                             kb_ids=[],
@@ -149,17 +148,22 @@ def test_clarification_interlude_freeze_and_recovery(
                 )
             if "你能做什么" in current_q:
                 return QueryPlanResult(
-                    context_relation="interlude",
-                    subqueries=[PlannedSubquery(text="你能做什么", intent="capability", kb_ids=[])],
+                    subqueries=[
+                        PlannedSubquery(
+                            base_query_id=None, text="你能做什么", intent="capability", kb_ids=[]
+                        )
+                    ],
                 )
             return QueryPlanResult(
-                context_relation="follow_up",
                 subqueries=[
                     PlannedSubquery(
+                        base_query_id=previous_id(payload),
                         text="两江工厂考勤管理作业手册 表 1 申请",
                         intent="lookup",
                         kb_ids=["hr"],
-                        constraints=QueryConstraints(factory="两江工厂", table_no=1, stage="申请"),
+                        constraints=changes(
+                            QueryConstraints(factory="两江工厂", table_no=1, stage="申请")
+                        ),
                     )
                 ],
             )
@@ -182,7 +186,7 @@ def test_clarification_interlude_freeze_and_recovery(
     # Turn 3: User replies to clarification -> still receives pending clarification & no interlude noise
     _, p3, _ = ask_parts(client, "两江工厂考勤手册表 1 申请", cid)
     assert p3[0]["status"] in ("answered", "evidence_only")
-    assert "上一轮待澄清问题：那份怎么查" in seen_payloads[-1]
+    assert json.loads(seen_payloads[-1])["contexts"][0]["text"] == "那份怎么查"
     assert "你能做什么" not in seen_payloads[-1]
 
 
@@ -194,39 +198,49 @@ def test_topic_shift_isolation_and_constraint_scrubbing(
     async def fake_l2(schema: type, instruction: str, payload: str):
         if schema is QueryPlanResult:
             seen_payloads.append(payload)
-            if "考勤" in payload and "报销" not in payload.split("当前用户提问：")[-1]:
+            if (
+                "考勤" in json.loads(payload)["question"]
+                and "报销" not in json.loads(payload)["question"]
+            ):
                 return QueryPlanResult(
-                    context_relation="follow_up",
                     subqueries=[
                         PlannedSubquery(
+                            base_query_id=previous_id(payload),
                             text="两江工厂 考勤管理作业手册 表 1 申请",
                             intent="lookup",
                             kb_ids=["hr"],
-                            constraints=QueryConstraints(
-                                document_no="RLZY-2026-0034", factory="两江工厂", table_no=1
+                            constraints=changes(
+                                QueryConstraints(
+                                    document_no="RLZY-2026-0034", factory="两江工厂", table_no=1
+                                )
                             ),
                         )
                     ],
                 )
-            if "费用报销工作指引" in payload.split("当前用户提问：")[-1]:
-                # Deliberately leak old factory & document_no to verify Python guardrail scrubs them!
+            if (
+                "费用报销工作指引" in json.loads(payload)["question"]
+                and seen_payloads.count(payload) == 1
+            ):
+                # A leaked factory and document number must trigger one corrective call.
                 return QueryPlanResult(
-                    context_relation="topic_shift",
                     subqueries=[
                         PlannedSubquery(
+                            base_query_id=None,
                             text="费用报销工作指引 适用范围",
                             intent="explain",
                             kb_ids=["finance"],
-                            constraints=QueryConstraints(
-                                document_no="RLZY-2026-0034", factory="两江工厂"
+                            constraints=changes(
+                                QueryConstraints(document_no="RLZY-2026-0034", factory="两江工厂")
                             ),
                         )
                     ],
                 )
             return QueryPlanResult(
-                context_relation="follow_up",
                 subqueries=[
                     PlannedSubquery(
+                        base_query_id=None
+                        if "换个话题" in json.loads(payload)["question"]
+                        else previous_id(payload),
                         text="费用报销工作指引 适用范围 细节",
                         intent="explain",
                         kb_ids=["finance"],
@@ -245,10 +259,11 @@ def test_topic_shift_isolation_and_constraint_scrubbing(
     assert p1[0]["status"] in ("answered", "evidence_only")
     cid = s1["conversation_id"]
 
-    # Turn 2: Topic shift to Finance -> leaked RLZY-2026-0034 & 两江工厂 must be scrubbed so Finance doc matches!
+    # Turn 2: Topic shift to Finance -> the model must correct stale filters before retrieval.
     _, p2, _ = ask_parts(client, "换个话题，费用报销工作指引的适用范围是什么？", cid)
     assert p2[0]["status"] in ("answered", "evidence_only")
     assert p2[0]["citations"][0]["kb_id"] == "finance"
+    assert seen_payloads[-1] == seen_payloads[-2]
 
     # Turn 3: Follow-up on new topic -> old HR topic must NOT appear in recent history
     _, p3, _ = ask_parts(client, "它的具体要求呢？", cid)
@@ -266,16 +281,18 @@ def test_permission_downgrade_forces_topic_shift(
         if schema is QueryPlanResult:
             seen_payloads.append(payload)
             return QueryPlanResult(
-                context_relation="follow_up",
                 subqueries=[
                     PlannedSubquery(
-                        text="考勤管理作业手册 表 1 申请",
+                        base_query_id=previous_id(payload),
+                        text="考勤管理作业手册申请流程",
                         intent="lookup",
                         kb_ids=["hr"],
                     )
                 ],
             )
-        return RagAnswerResult(answerable=True, answer="考勤申请时限为 3 工作日。", cited_indices=[1])
+        return RagAnswerResult(
+            answerable=True, answer="考勤申请时限为 3 工作日。", cited_indices=[1]
+        )
 
     monkeypatch.setattr(settings, "allow_external_query", True)
     monkeypatch.setattr(settings, "router_llm_enabled", False)
@@ -283,7 +300,7 @@ def test_permission_downgrade_forces_topic_shift(
     monkeypatch.setattr(answer, "structured", fake_l2)
 
     # Turn 1: finance user has access to both ["finance", "hr"], asks an HR question
-    s1, p1, _ = ask_parts(client, "考勤管理作业手册表 1 申请流程")
+    s1, p1, _ = ask_parts(client, "考勤管理作业手册申请流程")
     assert p1[0]["status"] in ("answered", "evidence_only")
     cid = s1["conversation_id"]
 
@@ -299,8 +316,9 @@ def test_permission_downgrade_forces_topic_shift(
         _, p2, _ = ask_parts(client, "那具体时限呢？", cid)
         assert p2[0]["status"] in ("answered", "evidence_only")
         # Old conversation history must have been isolated (NOT passed to L2)
-        assert "近期对话：" not in seen_payloads[-1]
-        assert "考勤管理作业手册表 1 申请流程" not in seen_payloads[-1]
+        assert not json.loads(seen_payloads[-1])["messages"]
+        assert not json.loads(seen_payloads[-1])["contexts"]
+        assert "考勤管理作业手册申请流程" not in seen_payloads[-1]
     finally:
         with database(write=True) as db:
             for vid, readers in saved_readers.items():
@@ -317,9 +335,9 @@ def test_async_batch_memory_excludes_non_business_turns(
         if schema is QueryPlanResult:
             seen_payloads.append(payload)
             return QueryPlanResult(
-                context_relation="follow_up",
                 subqueries=[
                     PlannedSubquery(
+                        base_query_id=previous_id(payload),
                         text="费用报销工作指引适用范围",
                         intent="explain",
                         kb_ids=["finance"],
@@ -355,4 +373,4 @@ def test_async_batch_memory_excludes_non_business_turns(
 
     # 9th business turn receives the asynchronously persisted memory_summary
     ask_parts(client, "业务追问 8", cid)
-    assert "会话记忆摘要：批量归档后的业务记忆摘要。" in seen_payloads[-1]
+    assert json.loads(seen_payloads[-1])["summary"] == "批量归档后的业务记忆摘要。"

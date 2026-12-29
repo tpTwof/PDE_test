@@ -2869,6 +2869,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "selection": {
+            "$ref": "#/components/schemas/Selection"
           }
         },
         "required": [
@@ -3080,6 +3083,26 @@
               ]
             },
             "minItems": 0
+          },
+          "clarification": {
+            "$ref": "#/components/schemas/Clarification"
+          },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "no_visible_evidence",
+              "insufficient_support",
+              "plan_invalid",
+              "external_query_disabled",
+              "document_external_restricted",
+              "generation_timeout",
+              "provider_rate_limited",
+              "generation_unavailable",
+              "generation_invalid",
+              "citation_invalid",
+              "verification_failed",
+              "verification_unavailable"
+            ]
           }
         },
         "required": [
@@ -3179,6 +3202,14 @@
           "part_count": {
             "type": "integer",
             "minimum": 1
+          },
+          "active_clarification_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
           }
         },
         "required": [
@@ -4017,6 +4048,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 1024
+          },
+          "active_clarification_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
           }
         },
         "required": [
@@ -4647,6 +4686,67 @@
           "attempt",
           "seq",
           "delta"
+        ]
+      },
+      "Selection": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "clarification_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "option_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "clarification_id",
+          "option_id"
+        ]
+      },
+      "ClarificationOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ]
+      },
+      "Clarification": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClarificationOption"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "options"
         ]
       }
     },

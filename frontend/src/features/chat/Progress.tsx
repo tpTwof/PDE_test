@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Info } from "lucide-react";
+import { verified } from "./answers";
 import type { Types } from "../../api/client";
 
 export type ProgressLog = {
@@ -27,7 +28,7 @@ export function Progress({
     Math.max(0, log.elapsed ?? now - log.started) / 1000
   ).toFixed(1);
   const summary = parts
-    ? parts.every((p) => p.status === "answered")
+    ? verified(parts)
       ? "已完成思考与核验"
       : parts.some((p) => p.status === "evidence_only")
         ? "已完成 · 含原文摘录"
@@ -37,7 +38,11 @@ export function Progress({
     <div className="progressLog">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         {parts ? (
-          <Check size={15} />
+          verified(parts) ? (
+            <Check size={15} />
+          ) : (
+            <Info size={15} />
+          )
         ) : (
           <span className="pulseDot" aria-hidden="true" />
         )}

@@ -6,12 +6,12 @@ import json
 from time import perf_counter
 
 from langchain_core.exceptions import OutputParserException
-from langchain_core.messages import HumanMessage
 from openai import OpenAIError
 
-from backend.chat.nodes.intent import _build_plan_payload
+from backend.chat.nodes.intent import _build_plan_payload, plan_relation
+from backend.chat.planning import resolve_plan
 from backend.chat.prompts.templates import plan_instruction
-from backend.chat.schema import QueryConstraints, QueryPlanResult
+from backend.chat.schema import QueryConstraints, QueryPlanResult, Subquery
 from backend.infrastructure.llm import structured
 from backend.knowledge_base.schema import KnowledgeBaseEntry
 
@@ -51,8 +51,27 @@ CASES = [
 async def probe():
     modes = ["baseline", "contract", "compact"]
     for i, (query, history, relation, expected) in enumerate(CASES):
+        contexts = []
+        if history:
+            previous = Subquery(
+                text=history,
+                intent="lookup",
+                kb_ids=["finance"],
+                constraints=QueryConstraints(document_no="CWB-2026-0999", table_no=3),
+            )
+            contexts.append(
+                {
+                    "id": "Q1",
+                    "status": "answered",
+                    "query": previous.model_dump(),
+                    "field": None,
+                    "options": [],
+                    "complete": True,
+                    "prompt": "",
+                }
+            )
         payload = _build_plan_payload(
-            query, CATALOG, "", [HumanMessage(content=history)] if history else [], []
+            query, CATALOG, "", [f"用户：{history}"] if history else [], contexts
         )
         for mode in modes[i % 3 :] + modes[: i % 3]:
             instruction = plan_instruction(mode)
@@ -67,22 +86,23 @@ async def probe():
             try:
                 reply = await structured(QueryPlanResult, instruction, payload)
                 result["valid"] = True
-                result["strict"] = len(reply.subqueries) == len(expected) and all(
+                queries = resolve_plan(reply, query, contexts, {b.kb_id for b in CATALOG})
+                result["strict"] = len(queries) == len(expected) and all(
                     q.intent == "lookup"
                     and q.constraints
                     == QueryConstraints(
                         document_no=doc, table_no=table, stage="审核" if i == 1 else None
                     )
-                    for q, (_, doc, table) in zip(reply.subqueries, expected, strict=True)
+                    for q, (_, doc, table) in zip(queries, expected, strict=True)
                 )
                 result["match"] = (
-                    reply.context_relation == relation
-                    and len(reply.subqueries) == len(expected)
+                    plan_relation(queries) == relation
+                    and len(queries) == len(expected)
                     and all(
                         q.kb_ids == [kb]
                         and q.constraints.document_no == doc
                         and q.constraints.table_no == table
-                        for q, (kb, doc, table) in zip(reply.subqueries, expected, strict=True)
+                        for q, (kb, doc, table) in zip(queries, expected, strict=True)
                     )
                 )
                 result["strict"] = result["match"] and result["strict"]

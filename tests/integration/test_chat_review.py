@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 from backend.chat.nodes import answer, intent, router
+from backend.chat.planning import PlanningError, resolve_plan
 from backend.chat.schema import (
     MemorySummaryResult,
     PlannedSubquery,
@@ -14,6 +15,7 @@ from backend.conversation import repository
 from backend.core.config import settings
 from backend.core.exceptions import Failure
 from tests.integration.test_p34_intent_isolation import ask_parts
+from tests.mock_llm import changes, previous_id
 
 
 def test_local_evidence_stays_out_of_all_model_inputs(
@@ -36,7 +38,10 @@ def test_local_evidence_stays_out_of_all_model_inputs(
         return QueryPlanResult(
             subqueries=[
                 PlannedSubquery(
-                    text="考勤管理作业手册表 1 申请流程", intent="lookup", kb_ids=["hr"]
+                    base_query_id=previous_id(payload),
+                    text="考勤管理作业手册申请流程",
+                    intent="lookup",
+                    kb_ids=["hr"],
                 )
             ]
         )
@@ -81,14 +86,24 @@ def test_local_evidence_stays_out_of_all_model_inputs(
 
 def test_shift_only_preserves_matching_structural_fields():
     old = QueryConstraints(table_no=1, row_no=2)
-    assert intent.scrub_stale_constraints(old, old, "第10章表12第21行") == QueryConstraints()
-    assert intent.scrub_stale_constraints(old, old, "表1第2条") == old
+    plan = QueryPlanResult(
+        subqueries=[
+            PlannedSubquery(
+                base_query_id=None, text="表1第2条", intent="lookup", constraints=changes(old)
+            )
+        ]
+    )
+    with pytest.raises(PlanningError):
+        resolve_plan(plan, "第10章表12第21行", [], set())
+    assert resolve_plan(plan, "表1第2条", [], set())[0].constraints == old
 
 
 def test_excess_subqueries_request_clarification(client, monkeypatch):
     async def planner(*args):
         return QueryPlanResult(
-            subqueries=[PlannedSubquery(text=str(i), intent="lookup") for i in range(4)]
+            subqueries=[
+                PlannedSubquery(base_query_id=None, text=str(i), intent="lookup") for i in range(4)
+            ]
         )
 
     monkeypatch.setattr(settings, "allow_external_query", True)

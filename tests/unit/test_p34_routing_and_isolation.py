@@ -6,13 +6,14 @@ from pydantic import SecretStr, ValidationError
 
 from backend.auth.schema import RequestContext, UserResponse
 from backend.chat.nodes import router as router_node
-from backend.chat.nodes.intent import filter_business_messages, scrub_stale_constraints
+from backend.chat.nodes.intent import filter_business_messages
 from backend.chat.nodes.router import (
     match_l0_greeting,
     render_non_retrieval_reply,
     route_with_l1,
 )
-from backend.chat.schema import QueryConstraints, RouterResult
+from backend.chat.planning import PlanningError, resolve_plan
+from backend.chat.schema import QueryPlanResult, RouterResult
 from backend.conversation.schema import AnswerPart
 from backend.core.config import settings
 from backend.infrastructure import llm
@@ -174,24 +175,37 @@ def test_direct_reply_answer_part_invariant() -> None:
         )
 
 
-def test_scrub_stale_constraints_on_topic_shift() -> None:
-    prev = QueryConstraints(
-        document_no="RLZY-2026-0034", factory="两江工厂", table_no=1, chapter="第 3 章"
-    )
-    leaked = QueryConstraints(
-        document_no="RLZY-2026-0034", factory="两江工厂", table_no=1, stage="申请"
-    )
-    scrubbed = scrub_stale_constraints(leaked, prev, "费用报销工作指引的申请流程是什么？")
-    assert scrubbed.document_no is None
-    assert scrubbed.factory is None
-    assert scrubbed.table_no is None
-    assert scrubbed.stage == "申请"
+def test_reject_stale_constraints_on_topic_shift() -> None:
+    def plan(text, **values):
+        return resolve_plan(
+            QueryPlanResult.model_validate(
+                {
+                    "subqueries": [
+                        {
+                            "base_query_id": None,
+                            "text": text,
+                            "intent": "lookup",
+                            "constraints": {
+                                k: {"op": "include", "values": [v]} for k, v in values.items()
+                            },
+                        }
+                    ]
+                }
+            ),
+            text,
+            [],
+            {"finance"},
+        )[0]
 
-    # Explicitly mentioned constraint in new query is preserved
-    kept = scrub_stale_constraints(leaked, prev, "两江工厂费用报销表 1 的申请流程是什么？")
-    assert kept.factory == "两江工厂"
-    assert kept.table_no == 1
-    assert kept.document_no is None
+    question = "费用报销工作指引的申请流程是什么？"
+    for leaked in ({"document_no": "RLZY-2026-0034"}, {"factory": "两江工厂"}, {"table_no": 1}):
+        with pytest.raises(PlanningError):
+            plan(question, stage="申请", **leaked)
+    assert plan(question, stage="申请").constraints.stage == "申请"
+    kept = plan(
+        "两江工厂费用报销表 1 的申请流程是什么？", factory="两江工厂", table_no=1
+    ).constraints
+    assert kept.factory == "两江工厂" and kept.table_no == 1 and kept.document_no is None
 
 
 def test_filter_business_messages_isolates_epoch_and_interludes() -> None:

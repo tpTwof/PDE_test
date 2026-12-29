@@ -38,7 +38,7 @@ export async function* createTurn(
     .getReader();
   const streams = new Map<
     number,
-    { attempt: number; seq: number; closed: boolean }
+    { attempt: number; seq: number; closed: boolean; rechecking: boolean }
   >();
   let expected = 0;
   let pending = "",
@@ -94,6 +94,7 @@ export async function* createTurn(
               attempt: 1,
               seq: 0,
               closed: false,
+              rechecking: false,
             };
             if (attempt < state.attempt) continue;
             if (attempt > state.attempt) {
@@ -101,11 +102,21 @@ export async function* createTurn(
                 throw Error("重试格式异常");
               state.attempt = attempt;
               state.seq = 0;
-            } else if (event === "status" && data.state === "retry") continue;
+            } else if (event === "status" && data.state === "retry") {
+              if (
+                data.stage !== "verifying" ||
+                data.reset ||
+                state.rechecking ||
+                state.closed
+              )
+                continue;
+              state.rechecking = true;
+            }
             if (event === "delta") {
               if (!Number.isSafeInteger(data.seq) || data.seq < 1)
                 throw Error("增量格式异常");
-              if (state.closed || data.seq <= state.seq) continue;
+              if (state.closed || state.rechecking || data.seq <= state.seq)
+                continue;
               if (
                 data.seq !== state.seq + 1 ||
                 typeof data.delta !== "string" ||

@@ -10,7 +10,7 @@ from backend.core.config import settings
 from backend.knowledge_base.schema import KnowledgeBaseEntry
 
 
-def plan(monkeypatch, response, mode="compact", *, shift=False):
+def plan(monkeypatch, response, mode="compact", *, attempts=1):
     seen = []
 
     async def structured(schema, instruction, payload):
@@ -28,16 +28,25 @@ def plan(monkeypatch, response, mode="compact", *, shift=False):
             "已确认主题",
             [HumanMessage(content="甲工厂执行V10"), AIMessage(content="私密原文")],
             [],
-            [],
-            force_topic_shift=shift,
         )
     )
-    (call,) = seen
+    call = seen[0]
+    assert len(seen) == attempts
     return queries, relation, call
 
 
 def test_prompt_only_experiment_preserves_context(monkeypatch):
-    data = {"subqueries": [{"text": "操作流程", "intent": "lookup", "kb_ids": ["a"]}]}
+    data = {
+        "subqueries": [
+            {
+                "base_query_id": None,
+                "text": "表2操作流程",
+                "constraints": {"table_no": {"op": "include", "values": [2]}},
+                "intent": "lookup",
+                "kb_ids": ["a"],
+            }
+        ]
+    }
     runs = [plan(monkeypatch, data, m) for m in ("baseline", "contract", "compact")]
     assert runs[0][:2] == runs[1][:2] == runs[2][:2]
     assert len({r[2][1] for r in runs}) == 1
@@ -46,39 +55,40 @@ def test_prompt_only_experiment_preserves_context(monkeypatch):
     assert "私密原文" not in payload and "甲工厂" in payload and "已确认主题" in payload
 
 
-@pytest.mark.parametrize("shift", [True, False])
-def test_only_explicit_constraints_from_current_scope(monkeypatch, shift):
-    data = {
-        "context_relation": "follow_up",
-        "subqueries": [
-            {
-                "text": "甲工厂审核",
-                "intent": "lookup",
-                "constraints": {
-                    "factory": "甲工厂",
-                    "version": "V1",
-                    "stage": "审核",
-                    "table_no": 2,
-                    "row_no": 3,
-                },
-            },
-            {"text": "乙", "intent": "lookup", "kb_ids": ["private"]},
-        ],
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"version": {"op": "include", "values": ["V1"]}},
+        {"factory": {"op": "include", "values": ["甲工厂"]}},
+        {"row_no": {"op": "include", "values": [3]}},
+    ],
+)
+def test_only_explicit_constraints_from_current_scope(monkeypatch, bad):
+    item = {
+        "base_query_id": None,
+        "text": "表2审核",
+        "intent": "lookup",
+        "constraints": {
+            "stage": {"op": "include", "values": ["审核"]},
+            "table_no": {"op": "include", "values": [2]},
+        },
     }
-    queries, relation, _ = plan(monkeypatch, data, shift=shift)
-    assert relation == ("topic_shift" if shift else "follow_up")
-    expected = {"stage": "审核", "table_no": 2}
-    if not shift:
-        expected["factory"] = "甲工厂"
-    assert queries[0].constraints.model_dump(exclude_none=True) == expected
-    assert queries[1].intent == "unclear" and not queries[1].kb_ids
+    queries, relation, _ = plan(monkeypatch, {"subqueries": [item]})
+    assert relation == "topic_shift"
+    assert queries[0].constraints.model_dump(exclude_none=True) == {"stage": "审核", "table_no": 2}
+    item["constraints"].update(bad)
+    queries, _, _ = plan(monkeypatch, {"subqueries": [item]}, attempts=2)
+    assert queries[0].plan_invalid and not queries[0].kb_ids
+    item.update(constraints={}, kb_ids=["private"])
+    queries, _, _ = plan(monkeypatch, {"subqueries": [item]}, attempts=2)
+    assert queries[0].intent == "unclear" and not queries[0].kb_ids
 
 
 @pytest.mark.parametrize("mode", ["baseline", "contract", "compact"])
 def test_invalid_nesting_not_tolerated(monkeypatch, mode, caplog):
-    item = {"text": "untrusted", "intent": "unsupported"}
+    item = {"base_query_id": None, "text": "untrusted", "intent": "unsupported"}
     queries, _, _ = plan(
-        monkeypatch, {"clarify_prompt": None, "私密字段": 1, "subqueries": [item]}, mode
+        monkeypatch, {"clarify_prompt": None, "私密字段": 1, "subqueries": [item]}, mode, attempts=2
     )
     assert queries[0].intent == "lookup" and queries[0].constraints.table_no == 2
     assert "私密字段" not in caplog.text and "extra_forbidden" in caplog.text

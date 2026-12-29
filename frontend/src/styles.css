@@ -671,6 +671,9 @@ article {
   margin-top: 14px;
 }
 .choices button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
   color: var(--green);
   border: 1px solid #cfe2d9;
   font-size: 14px;

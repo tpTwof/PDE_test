@@ -20,10 +20,13 @@ from backend.conversation.schema import (
     TurnStartedEvent,
 )
 from backend.core import timing
+from backend.core.config import settings
 from backend.core.database import is_sqlite
 from backend.core.exceptions import Failure
 from backend.core.schema import ErrorResponse, Schema
+from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.retrieval.cache import token_cache
+from backend.knowledge_base.schema import EvidenceRef
 
 from .access import reservation
 from .events import TurnDeltaEvent, TurnStatusEvent, channel, progress
@@ -44,34 +47,61 @@ class StreamEvent(Schema):
     )
 
 
+def _restore_memory(context, item, state):
+    if not state.get("scoped_memory") or not context.can_send_query_externally:
+        return None
+    cached = conv_repo.load_memory(item.conversation_id, item.checkpoint_id)
+    if cached is None and state.get("memory_refs") is not None:
+        cached = (
+            state.get("memory_summary", ""),
+            state.get("summarized_count", 0),
+            state["memory_refs"],
+        )
+    if cached:
+        try:
+            refs = [EvidenceRef.model_validate(ref) for ref in cached[2]]
+            if refs:
+                knowledge.verify_access(context, refs, "generate")
+        except (ValueError, Failure):
+            return None
+    return cached
+
+
 async def run_graph(
     service: conversation.Conversations, context: RequestContext, item: TurnReservation
 ) -> ChatGraphResult:
     await progress("routing", "正在分析问题")
     payload = ChatGraphInput(
         turn_id=item.turn_id,
+        selection=item.selection,
+        memory_summary="",
+        summarized_count=0,
+        memory_refs=[],
         messages=[HumanMessage(content=item.question, additional_kwargs={"turn_id": item.turn_id})],
     )
     if item.checkpoint_id:
-        memory = await asyncio.to_thread(
-            conv_repo.load_memory, item.conversation_id, item.checkpoint_id
+        snapshot = await service.graph.aget_state(
+            conversation.config(item.thread_id, item.checkpoint_id)
         )
+        memory = await asyncio.to_thread(_restore_memory, context, item, snapshot.values)
         if memory is not None:
-            payload["memory_summary"], payload["summarized_count"] = memory
-            payload["scoped_memory"] = True
+            payload["memory_summary"], payload["summarized_count"], payload["memory_refs"] = memory
     config = conversation.config(item.thread_id, item.checkpoint_id)
     token = reservation.set(item)
     try:
-        result = ChatGraphResult.model_validate(
-            await service.graph.ainvoke(payload, config, context=context)
-        )
+        async with asyncio.timeout(settings.chat_turn_timeout):
+            result = ChatGraphResult.model_validate(
+                await service.graph.ainvoke(payload, config, context=context)
+            )
+    except TimeoutError:
+        raise Failure(503, "本轮处理超时，请稍后重试。") from None
     finally:
         reservation.reset(token)
     await progress("committing", "正在确认最终结果")
     return result
 
 
-async def commit_graph(service, context, item, result) -> Turn:
+async def commit_graph(service, context, item, result) -> tuple[Turn, list[str]]:
     if not is_sqlite:
         await asyncio.to_thread(conv_repo.require_live, item)
     with timing.span("snapshot"):
@@ -103,7 +133,7 @@ async def commit_graph(service, context, item, result) -> Turn:
     if any(part.status == "unsupported" for part in turn.parts):
         audit(context.user.user_id, context.request_id, "unsupported")
     schedule_memory_summary(item.conversation_id, item.thread_id, checkpoint_id, context, state)
-    return turn
+    return turn, conversation.active_ids(state)
 
 
 async def _updates(task, queue):
@@ -173,15 +203,23 @@ async def create_turn(
                         await asyncio.gather(task, return_exceptions=True)
             else:
                 result = await run_graph(service, context, item)
-            turn = await commit_graph(service, context, item, result)
+            turn, active = await commit_graph(service, context, item, result)
         else:
             turn = item
+            thread = await asyncio.to_thread(conversation.authorize, context, turn.conversation_id)
+            latest = await service.graph.aget_state(
+                conversation.config(thread.thread_id, thread.checkpoint_id)
+            )
+            active = conversation.active_ids(latest.values)
         pending = False
         for part in turn.parts:
             yield StreamEvent(event="part", data=part)
         termination = "done"
         yield StreamEvent(
-            event="done", data=TurnCompletedEvent(turn_id=turn.turn_id, part_count=len(turn.parts))
+            event="done",
+            data=TurnCompletedEvent(
+                turn_id=turn.turn_id, part_count=len(turn.parts), active_clarification_ids=active
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - SSE has already started, never expose internals.
         logging.getLogger(__name__).warning(

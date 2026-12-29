@@ -92,13 +92,13 @@ def test_rerank_fallback_and_real_capacity(monkeypatch):
         ),
         (
             '{"complete":true,"findings":[{"claim":"期限","verdict":"supported","evidence":[2]}]}',
-            "insufficient",
+            "invalid",
         ),
         (
             '{"complete":true,"findings":[{"claim":"期限","verdict":"contradicted","evidence":[]}]}',
             "contradicted",
         ),
-        ("{}", "unavailable"),
+        ("{}", "invalid"),
     ],
 )
 def test_local_review(monkeypatch, review, expected):

@@ -31,6 +31,7 @@ import AdminPanel, { formatRoles } from "../auth/AdminPanel";
 import KnowledgePanel from "../knowledge/KnowledgePanel";
 import { Progress } from "./Progress";
 import { Answer } from "./Answer";
+import { choicesFor } from "./answers";
 import { useChat } from "./useChat";
 type T = api.Types;
 
@@ -468,7 +469,11 @@ export default function Chat({
                             part={p}
                             key={p.part_no}
                             ask={ask}
-                            active={i === turns.length - 1 && !busy}
+                            choices={
+                              busy
+                                ? []
+                                : choicesFor(p, chat.activeIds, i === turns.length - 1)
+                            }
                           />
                         ))}
                       </div>
@@ -604,7 +609,7 @@ export default function Chat({
             {chat.error}
             {chat.retry && (
               <button
-                onClick={() => ask(chat.retry!.request.question, chat.retry)}
+                onClick={chat.retryLast}
               >
                 重试
               </button>

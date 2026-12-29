@@ -72,6 +72,7 @@ def ensure_schema(bind: Engine | None = None) -> None:
             },
             "turns": {"question": "TEXT NOT NULL DEFAULT ''", **leases},
             "index_jobs": leases,
+            "memory_summaries": {"source_refs": "JSON"},
         }.items():
             if not inspector.has_table(table):
                 continue

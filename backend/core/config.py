@@ -1,5 +1,8 @@
+from dataclasses import dataclass
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -33,6 +36,25 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_timeout: float = 30
+    planner_llm_provider: Literal["deepseek", "openai"] = "deepseek"
+    planner_llm_model: str = ""
+    planner_llm_base_url: str = ""
+    planner_llm_api_key: SecretStr = SecretStr("")
+    planner_llm_timeout: float | None = Field(None, gt=0)
+    planner_llm_is_external: bool = True
+    generation_llm_provider: Literal["deepseek", "openai"] = "deepseek"
+    generation_llm_model: str = ""
+    generation_llm_base_url: str = ""
+    generation_llm_api_key: SecretStr = SecretStr("")
+    generation_llm_timeout: float | None = Field(None, gt=0)
+    generation_llm_is_external: bool = True
+    summary_llm_provider: Literal["deepseek", "openai"] = "deepseek"
+    summary_llm_model: str = ""
+    summary_llm_base_url: str = ""
+    summary_llm_api_key: SecretStr = SecretStr("")
+    summary_llm_timeout: float | None = Field(None, gt=0)
+    summary_llm_is_external: bool = True
+    router_llm_provider: Literal["deepseek", "openai"] = "deepseek"
     router_llm_enabled: bool = False
     query_plan_mode: Literal["baseline", "contract", "compact"] = "baseline"
     router_llm_is_external: bool = True
@@ -63,7 +85,10 @@ class Settings(BaseSettings):
     compact_answer_prompt: bool = False
     compact_verifier_prompt: bool = False
     deduplicate_evidence: bool = False
-    verifier_provider: Literal["local", "deepseek"] = "local"
+    verifier_base_url: str = ""
+    verifier_api_key: SecretStr = SecretStr("")
+    verifier_is_external: bool | None = None
+    verifier_provider: Literal["local", "deepseek", "openai"] = "local"
     verifier_model: str = ""
     verifier_port: int = Field(11434, ge=1, le=65535)
     verifier_timeout: float = Field(20, gt=0)
@@ -71,6 +96,7 @@ class Settings(BaseSettings):
     chat_rate_limit_qpm: int = Field(0, ge=0)
     chat_daily_quota: int = Field(0, ge=0)
     turn_timing_enabled: bool = False
+    chat_turn_timeout: float = Field(180, gt=0)
     stream_timeout: float = Field(15, gt=0)
     job_shutdown_timeout: float = Field(15, gt=0, le=600)
     lease_seconds: int = Field(90, ge=9, le=3600)
@@ -78,3 +104,75 @@ class Settings(BaseSettings):
 
 settings = Settings()
 settings.data_dir.mkdir(parents=True, exist_ok=True)
+
+
+type ModelName = Literal["router", "planner", "generation", "verifier", "summary"]
+
+
+@dataclass(frozen=True)
+class ModelRole:
+    provider: str
+    model: str
+    base_url: str
+    api_key: SecretStr
+    timeout: float
+    is_external: bool
+    enabled: bool
+
+
+def valid_destination(url: str, external: bool) -> bool:
+    """Internal endpoints require a literal private or loopback address."""
+    try:
+        target = urlsplit(url)
+        host = target.hostname
+        if (
+            not host
+            or target.username is not None
+            or target.query
+            or target.fragment
+            or target.port == 0
+        ):
+            return False
+        if target.scheme not in ("http", "https") or any(c in url for c in ("\\", " ", "%")):
+            return False
+        try:
+            ip = ip_address(host)
+        except ValueError:
+            if host.lower().rstrip(".") == "localhost":
+                return not external
+            return external and target.scheme == "https"
+        if external:
+            return target.scheme == "https" and ip.is_global
+        return ip.is_loopback or (
+            ip.is_private and not (ip.is_unspecified or ip.is_link_local or ip.is_reserved)
+        )
+    except ValueError:
+        return False
+
+
+def model_role(name: ModelName) -> ModelRole:
+    prefix = "verifier" if name == "verifier" else name + "_llm"
+    provider = getattr(settings, prefix + "_provider")
+    external = getattr(settings, prefix + "_is_external")
+    if external is None:
+        external = provider != "local"
+    url = getattr(settings, prefix + "_base_url").rstrip("/")
+    model = getattr(settings, prefix + "_model")
+    key = getattr(settings, prefix + "_api_key")
+    timeout = getattr(settings, prefix + "_timeout") or settings.deepseek_timeout
+    if external:
+        url = url or settings.deepseek_base_url.rstrip("/")
+        model = model or settings.deepseek_model
+        # A custom endpoint must have its own credential.
+        if not key.get_secret_value() and url == settings.deepseek_base_url.rstrip("/"):
+            key = settings.deepseek_api_key
+    elif name == "verifier" and provider == "local":
+        url = url or f"http://127.0.0.1:{settings.verifier_port}/v1"
+    if not external and not key.get_secret_value():
+        key = SecretStr("local")
+    enabled = bool(model and valid_destination(url, external) and timeout > 0)
+    if provider == "local" and external:
+        enabled = False
+    if name == "router":
+        enabled = enabled and settings.router_llm_enabled
+    return ModelRole(provider, model, url, key, timeout, external, enabled)
