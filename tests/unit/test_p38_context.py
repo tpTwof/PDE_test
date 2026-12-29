@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from backend.chat import query_context as history
-from backend.chat.schema import QueryConstraints, Subquery
+from backend.chat.planning import PlanningError, resolve_plan
+from backend.chat.schema import QueryConstraints, QueryPlanResult, Subquery
 from backend.conversation.schema import DraftAnswerPart
 from backend.knowledge_base.schema import EvidenceRef
 
@@ -38,6 +39,7 @@ def scope(monkeypatch):
     )
     pending = {
         "id": "pick",
+        "complete": True,
         "epoch": 2,
         "query": original.model_dump(),
         "field": "factory",
@@ -72,6 +74,38 @@ def scope(monkeypatch):
     }
     state["query_contexts"] = history.remember(state, ctx)
     return state, ctx, revisions, exportable
+
+
+def test_legacy_candidates_allow_explicit_choice_but_not_full_scope(scope):
+    state, ctx, _, _ = scope
+    (pending,) = state["resolved_contexts"]
+    pending.pop("complete")
+    state["query_contexts"] = []
+    state["query_contexts"] = history.remember(state, ctx)
+    for context in history.for_planner([pending, *history.available(state, ctx)], ctx):
+        assert not context["complete"]
+        candidate = context["options"][1]["id"]
+
+        def plan(change, context=context):
+            return QueryPlanResult.model_validate(
+                {
+                    "subqueries": [
+                        {
+                            "base_query_id": context["id"],
+                            "text": "巡检表3的负责人",
+                            "intent": "lookup",
+                            "constraints": {"factory": change},
+                        }
+                    ]
+                }
+            )
+
+        selected = plan({"op": "include", "candidate_ids": [candidate]})
+        (q,) = resolve_plan(selected, "西区", [context], {"ops"})
+        assert q.pinned_versions == {"west": 5}
+        for change in ({"op": "all"}, {"op": "exclude", "candidate_ids": [candidate]}):
+            with pytest.raises(PlanningError, match="范围不完整"):
+                resolve_plan(plan(change), "其余", [context], {"ops"})
 
 
 def test_completed_selection_has_fresh_ids_and_no_evidence_in_prompt(scope):

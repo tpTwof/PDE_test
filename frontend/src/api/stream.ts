@@ -11,6 +11,12 @@ export type StreamEvent = {
   [K in keyof Events]: { event: K; data: Events[K] };
 }[keyof Events];
 
+// One planned question can expand into multiple independently streamed targets.
+const MAX_TARGETS = 8;
+function validPartNumber(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= MAX_TARGETS;
+}
+
 export async function* createTurn(
   request: Types["ChatRequest"],
   idempotency_key: string,
@@ -75,7 +81,7 @@ export async function* createTurn(
             if (typeof data.label !== "string") throw Error("进度格式异常");
             if (data.part_count !== undefined) {
               if (
-                ![1, 2, 3].includes(data.part_count) ||
+                !validPartNumber(data.part_count) ||
                 (expected && expected !== data.part_count) ||
                 [...streams.keys()].some((n) => n > data.part_count)
               )
@@ -85,7 +91,7 @@ export async function* createTurn(
           }
           if (event === "delta" || n !== undefined) {
             if (
-              ![1, 2, 3].includes(n) ||
+              !validPartNumber(n) ||
               (expected && n > expected) ||
               ![1, 2].includes(attempt)
             )
@@ -131,7 +137,7 @@ export async function* createTurn(
         } else if (
           event === "part" &&
           turn &&
-          count < (expected || 3) &&
+          count < (expected || MAX_TARGETS) &&
           data.part_no === count + 1
         )
           count++;

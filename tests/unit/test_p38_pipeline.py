@@ -80,6 +80,7 @@ def pending(monkeypatch):
     query = Subquery(text="采购表2", intent="lookup", kb_ids=["kb"], constraints={"table_no": 2})
     item = {
         "id": "id123456789",
+        "complete": True,
         "query": query.model_dump(),
         "epoch": 1,
         "options": options,

@@ -622,7 +622,7 @@ async def analyze_intent(state: ChatState, runtime: Runtime[RequestContext]) -> 
         )
         if internal_only:
             planning_contexts = [
-                {**c, "complete": c.get("complete", True)}
+                {**c, "complete": c.get("complete", not c["options"])}
                 for c in [*contexts, *answered]
                 if not c.get("legacy")
             ]

@@ -15,7 +15,68 @@ from fastapi.testclient import TestClient
 
 
 def _duration(text, days):
-    return bool(re.search(rf"(?<!\d){days}\s*个?\s*工作日", text))
+    """Conservative check for one unambiguous deadline in the synthetic answer."""
+    cleaned = re.sub(r"[\s*_]", "", text)
+    number = r"[\d零一二两三四五六七八九十百]+"
+    separator = r"(?:[.．至到~～—–/-]|或者?|、|和|及|点)"
+    if re.search(rf"{number}个?(?:工作日)?{separator}{number}个?工作日", cleaned):
+        return False
+    if re.search(rf"{number}个?工作日{separator}{number}", cleaned):
+        return False
+    if re.search(r"(?:不(?:是|为|等于|应为)|并非|非|没有|无法确认)[^，。；！？]*工作日", cleaned):
+        return False
+    values = re.findall(rf"({number})个?工作日", cleaned)
+    return bool(values) and set(values) <= {str(days), "零一二三四五六七八九"[days]}
+
+
+def _matches_answers(parts, targets, versions, expected, stage="申请"):
+    """Match each synthetic retrieval, rendered scope, duration and citation by part number."""
+    if len(parts) != len(expected) or len(targets) != len(expected):
+        return False
+    by_no = {q.part_no: q for q in targets}
+    if set(by_no) != set(range(1, len(parts) + 1)):
+        return False
+    row = {"申请": 2, "审批": 3}[stage]
+    seen = set()
+    for part in parts:
+        q = by_no.get(part.get("part_no"))
+        if not q or not q.base_query_id or part.get("status") != "answered":
+            return False
+        c = q.constraints
+        version = versions.get(c.factory)
+        if (
+            version not in expected
+            or version in seen
+            or c.table_no != 3
+            or c.stage != stage
+            or c.row_no not in (None, row)
+            or q.pinned_versions != {version: 1}
+        ):
+            return False
+        text = part["text"]
+        if len(parts) > 1 and (not q.scope_label or c.factory not in q.scope_label):
+            return False
+        if q.scope_label and not text.startswith(f"【{q.scope_label}】"):
+            return False
+        if any(label in text for label in versions if label != c.factory):
+            return False
+        if ("审批" if stage == "申请" else "申请") in text:
+            return False
+        if not _duration(text, expected[version]):
+            return False
+        citations = part.get("citations", [])
+        if len(citations) != 1:
+            return False
+        citation = citations[0]
+        location = citation.get("location", {})
+        if (citation.get("version_id"), location.get("table_no"), location.get("row_no")) != (
+            version,
+            3,
+            row,
+        ):
+            return False
+        seen.add(version)
+    return seen == set(expected)
 
 
 def run(root, *, multi_turn=False):
@@ -38,6 +99,7 @@ def run(root, *, multi_turn=False):
     from backend.core.config import model_role, settings
     from backend.core.database import database, engine
     from backend.infrastructure import llm, verifier
+    from backend.knowledge_base import service as knowledge
     from backend.knowledge_base.model import Fragment, Version
     from backend.main import app
 
@@ -83,25 +145,16 @@ def run(root, *, multi_turn=False):
 
     def check_plan(plan, *args):
         try:
-            queries = resolve_plan(plan, *args)
-            targets.extend(queries)
-            return queries
+            return resolve_plan(plan, *args)
         except PlanningError as exc:
             print("rejected synthetic plan", str(exc), flush=True)
             raise
 
-    def matches_scope(expected, stage="申请"):
-        return (
-            len(targets) == len(expected)
-            and all(
-                q.base_query_id
-                and q.constraints.table_no == 3
-                and q.constraints.stage == stage
-                and q.pinned_versions == {versions.get(q.constraints.factory): 1}
-                for q in targets
-            )
-            and {versions.get(q.constraints.factory) for q in targets} == set(expected)
-        )
+    retrieve = knowledge.retrieve_evidence
+
+    def capture_target(ctx, query, **kwargs):
+        targets.append(query)
+        return retrieve(ctx, query, **kwargs)
 
     def metrics(kind, record):
         if kind == "turn_timing":
@@ -170,6 +223,7 @@ def run(root, *, multi_turn=False):
     with (
         patch.object(timing, "_log", metrics),
         patch.object(intent, "resolve_plan", check_plan),
+        patch.object(knowledge, "retrieve_evidence", capture_target),
         TestClient(app, headers={"origin": "http://testserver"}) as client,
         patch.object(llm, "_get_client", wrap),
         patch.object(verifier, "_get_client", wrap),
@@ -239,21 +293,11 @@ def run(root, *, multi_turn=False):
                     conversation_id=cid,
                     question="全部" if case == "all" else "除了青松工厂，其他的都查一下",
                 )
-                expected = {"synthetic-2": "4"}
+                expected = {"synthetic-2": 4}
                 if case == "all":
-                    expected["synthetic-1"] = "3"
-                found = {}
-                for result in answers:
-                    cited = {x["version_id"] for x in result.get("citations", [])}
-                    if result["status"] == "answered" and len(cited) == 1:
-                        found[cited.pop()] = result["text"]
-                ok.append(
-                    len(answers) == len(expected)
-                    and matches_scope(expected)
-                    and found.keys() == expected.keys()
-                    and all(_duration(found[key], value) for key, value in expected.items())
-                )
-                print(case, "versions", sorted(found), "pass", ok[-1], flush=True)
+                    expected["synthetic-1"] = 3
+                ok.append(_matches_answers(answers, targets, versions, expected))
+                print(case, "pass", ok[-1], flush=True)
                 continue
             opt = next(o for o in c["options"] if o["label"] == "青松工厂")
             data = {"question": opt["label"], "conversation_id": cid}
@@ -263,28 +307,17 @@ def run(root, *, multi_turn=False):
                 data["question"] += "，只查第2行"
             _, answer = ask(case, **data)
             ok.append(
-                answer["status"] == "answered"
-                and _duration(answer["text"], 3)
-                and {x["version_id"] for x in answer["citations"]} == {"synthetic-1"}
+                _matches_answers([answer], targets, versions, {"synthetic-1": 3})
+                and (case != "extra" or targets[0].constraints.row_no == 2)
                 and not counts["RouterResult"]
                 and bool(counts["QueryPlanResult"]) == (case == "extra")
             )
             if multi_turn:
                 _, switched = ask("switch", question="那未标注工厂的呢？", conversation_id=cid)
-                ok.append(
-                    switched["status"] == "answered"
-                    and matches_scope(["synthetic-2"])
-                    and _duration(switched["text"], 4)
-                    and {x["version_id"] for x in switched["citations"]} == {"synthetic-2"}
-                )
+                ok.append(_matches_answers([switched], targets, versions, {"synthetic-2": 4}))
                 print("switch pass", ok[-1], flush=True)
                 _, stage = ask("stage", question="那审批环节呢？", conversation_id=cid)
-                ok.append(
-                    stage["status"] == "answered"
-                    and matches_scope(["synthetic-2"], "审批")
-                    and _duration(stage["text"], 7)
-                    and {x["version_id"] for x in stage["citations"]} == {"synthetic-2"}
-                )
+                ok.append(_matches_answers([stage], targets, versions, {"synthetic-2": 7}, "审批"))
                 print("stage pass", ok[-1], flush=True)
     print("schemas and repairs", dict(validations))
     print("first/total ms", samples)

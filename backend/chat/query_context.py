@@ -68,7 +68,7 @@ def remember(state: ChatState, ctx: RequestContext) -> list[dict]:
                 "answer_refs": [r.model_dump() for r in part.refs],
                 "field": base.get("field") if options else None,
                 "options": options,
-                "complete": base.get("complete", True),
+                "complete": base.get("complete", not base.get("options")),
                 "prompt": "",
                 "external_allowed": (
                     ctx.can_send_query_externally
@@ -143,7 +143,8 @@ def for_planner(contexts: list[dict], ctx: RequestContext) -> list[dict]:
             for o in c["options"]
         ):
             continue
-        complete = c.get("complete", True) and len(options) == len(c["options"])
+        # P3.7 stored only displayable options, with no proof they covered every hit.
+        complete = c.get("complete", not c["options"]) and len(options) == len(c["options"])
         result.append({**c, "options": options, "complete": complete})
     return result
 

@@ -17,8 +17,13 @@ from backend.knowledge_base.schema import (
 )
 
 
+@pytest.mark.parametrize(
+    "reference,conditions", [("表3", {"table_no": 3}), ("第1行", {"row_no": 1})]
+)
 @pytest.mark.parametrize("request_text,matched", [("餐补金额", False), ("有哪些环节", True)])
-def test_table_rank_and_citation_do_not_establish_relevance(monkeypatch, request_text, matched):
+def test_table_rank_and_citation_do_not_establish_relevance(
+    monkeypatch, reference, conditions, request_text, matched
+):
     from backend.chat.evidence_scope import Scope, reliable_excerpts
 
     monkeypatch.setattr("backend.chat.evidence_scope.recheck_turn", lambda ctx: None)
@@ -27,7 +32,7 @@ def test_table_rank_and_citation_do_not_establish_relevance(monkeypatch, request
         answer.knowledge, "verify_access", lambda ctx, refs, mode: checks.append((refs, mode))
     )
     q = Subquery(
-        text=f"配送表3{request_text}", intent="lookup", kb_ids=["k"], constraints={"table_no": 3}
+        text=f"配送{reference}{request_text}", intent="lookup", kb_ids=["k"], constraints=conditions
     )
     ref = EvidenceRef(evidence_id="e", version_id="v", revision=1)
     doc = SimpleNamespace(title="配送手册", topic="配送")

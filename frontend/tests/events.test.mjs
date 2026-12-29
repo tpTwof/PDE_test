@@ -53,6 +53,38 @@ test("invalid part order", async (t) =>
   assert.rejects(collect(t, part + done), /格式/));
 const delta = (part_no, attempt, seq) =>
   frame("delta", { part_no, attempt, seq, delta: "字" });
+for (const live of [true, false]) {
+  for (const count of [4, 5, 6, 7, 8, 9]) {
+    test(`${live ? "live" : "replay"} with ${count} targets`, async (t) => {
+      const targets = Array.from({ length: count }, (_, i) => i + 1);
+      const progress = live
+        ? frame("status", { label: "检索", part_count: count }) +
+          targets.map((n) => delta(n, 1, 1)).join("")
+        : "";
+      const response = collect(
+        t,
+        start +
+          progress +
+          targets
+            .map((n) => frame("part", { part_no: n, text: "结果" }))
+            .join("") +
+          frame("done", { turn_id: "t", part_count: count }),
+      );
+      if (count > 8) return assert.rejects(response, /格式/);
+      const events = await response;
+      assert.deepEqual(
+        events.filter((e) => e.event === "part").map((e) => e.data.part_no),
+        targets,
+      );
+      assert.equal(events.at(-1).event, "done");
+    });
+  }
+}
+for (const n of [0, 1.5, "4", 9]) {
+  test(`reject invalid delta part ${JSON.stringify(n)}`, async (t) => {
+    await assert.rejects(collect(t, start + delta(n, 1, 1)), /分段/);
+  });
+}
 test("interleaved streams reset only one answer, discard stale chunks", async (t) => {
   const reset = frame("status", {
     part_no: 1,

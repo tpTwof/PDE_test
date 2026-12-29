@@ -3,16 +3,27 @@
 import re
 from dataclasses import dataclass
 
+from backend.auth.schema import RequestContext
+from backend.conversation.schema import DraftAnswerPart
 from backend.core.config import model_role
 from backend.core.exceptions import Failure
 from backend.knowledge_base import service as knowledge
 from backend.knowledge_base.retrieval.search import QUESTION_PARTICLES, tokens
-from backend.knowledge_base.schema import EvidenceRef
+from backend.knowledge_base.schema import (
+    DocumentVersion,
+    Evidence,
+    EvidenceRef,
+    Mode,
+    RetrievalResult,
+)
 
 from .access import recheck_turn
+from .schema import EvidenceDecision, Subquery
+
+type EvidenceItem = tuple[EvidenceRef, DocumentVersion, Evidence]
 
 
-def may_export(ctx, refs):
+def may_export(ctx: RequestContext, refs: list[EvidenceRef]) -> bool:
     if not ctx.can_send_query_externally:
         return False
     if not refs:
@@ -27,11 +38,13 @@ def may_export(ctx, refs):
     return True
 
 
-def terms(text):
+def terms(text: str) -> set[str]:
     return set(tokens(text)).difference(QUESTION_PARTICLES)
 
 
-def independent_lookup(q, eligible, denied, mode):
+def independent_lookup(
+    q: Subquery, eligible: list[EvidenceItem], denied: list[EvidenceItem], mode: Mode
+) -> bool:
     # A comparison, semantically matched passage, or possible exception cannot
     # safely be separated by lexical overlap. Require positive coverage too.
     if q.intent != "lookup" or mode != "keyword" or not eligible:
@@ -62,18 +75,20 @@ def independent_lookup(q, eligible, denied, mode):
 
 @dataclass
 class Scope:
-    readable: list
-    candidates: list
+    readable: list[EvidenceItem]
+    candidates: list[EvidenceItem]
     external: bool
     blocked: str | None = None
     sources: tuple[EvidenceRef, ...] = ()
 
     @property
-    def refs(self):
+    def refs(self) -> list[EvidenceRef]:
         return [r for r, _, _ in self.candidates]
 
 
-def authorize_scope(ctx, q, refs, result):
+def authorize_scope(
+    ctx: RequestContext, q: Subquery, refs: list[EvidenceRef], result: RetrievalResult
+) -> Scope:
     recheck_turn(ctx)
     items = [(ref, *knowledge.read_evidence(ctx, ref)) for ref in refs]
     external = model_role("generation").is_external or model_role("verifier").is_external
@@ -96,14 +111,22 @@ def authorize_scope(ctx, q, refs, result):
     return Scope(items, eligible, True, sources=tuple(q.source_refs))
 
 
-def recheck_scope(ctx, scope):
+def recheck_scope(ctx: RequestContext, scope: Scope) -> None:
     recheck_turn(ctx)
     knowledge.verify_access(ctx, [*scope.sources, *(ref for ref, _, _ in scope.readable)], "read")
     if scope.external:
         knowledge.verify_access(ctx, [*scope.sources, *scope.refs], "generate")
 
 
-def reliable_excerpts(ctx, q, scope, result, cited, *, require_row=False):
+def reliable_excerpts(
+    ctx: RequestContext,
+    q: Subquery,
+    scope: Scope,
+    result: RetrievalResult,
+    cited: list[EvidenceItem],
+    *,
+    require_row: bool = False,
+) -> list[tuple[EvidenceRef, Evidence]]:
     recheck_turn(ctx)
     c = q.constraints
     keywords = terms(q.text)
@@ -132,15 +155,15 @@ def reliable_excerpts(ctx, q, scope, result, cited, *, require_row=False):
         if require_row and not located:
             continue
         body = terms(ev.original)
-        if c.table_no and not located:
+        if (c.table_no or c.row_no) and not located:
             # Exact retrieval assigns ranks to every row when BM25 has no
-            # matches. Neither that rank nor a shared table number is evidence.
+            # matches. Neither that rank nor a shared table or row number is evidence.
             content = keywords.intersection(body) - terms(f"{doc.title} {doc.topic}")
             # A confirmed version plus a bare table reference requests the
             # table itself. An abbreviated title may omit words in the middle.
             title = iter(doc.title)
             subject = re.sub(r"\s+|表\s*\d+", "", q.text)
-            table_only = q.pinned_versions and all(char in title for char in subject)
+            table_only = c.table_no and q.pinned_versions and all(char in title for char in subject)
             if not table_only and not any(not word.isdecimal() for word in content):
                 continue
         ranked = hit and hit.keyword_rank and hit.selected_rank
@@ -166,7 +189,12 @@ def reliable_excerpts(ctx, q, scope, result, cited, *, require_row=False):
     return list(chosen.values())
 
 
-def message_sources(ctx, queries, decisions, parts):
+def message_sources(
+    ctx: RequestContext,
+    queries: list[Subquery],
+    decisions: list[EvidenceDecision],
+    parts: list[DraftAnswerPart],
+) -> list[dict[str, object]]:
     refs_by_number = {d.part_no: d.refs for d in decisions}
     sources = []
     for query, part in zip(queries, parts, strict=True):
@@ -182,7 +210,7 @@ def message_sources(ctx, queries, decisions, parts):
     return sources
 
 
-def recheck_summary(ctx, refs):
+def recheck_summary(ctx: RequestContext, refs: list[dict]) -> None:
     if refs:
         knowledge.verify_access(
             ctx,

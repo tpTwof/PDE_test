@@ -12,6 +12,8 @@ from backend.chat.schema import (
 )
 from backend.knowledge_base.schema import EvidenceRef
 
+from .plan_evidence import PlanningError, _candidate_key, _normal, validate_evidence
+
 MAX_TARGETS = 8
 _SCOPE = {
     "document_no": "文件编号",
@@ -30,14 +32,6 @@ _PATTERNS = {
     "table_no": rf"表\s*{_NUMBER_LIST}",
     "row_no": rf"第\s*{_NUMBER_LIST}\s*[行条]",
 }
-
-
-class PlanningError(ValueError):
-    """Safe for the planner's correction request and user-facing clarification."""
-
-    def __init__(self, message: str, *, correction: str | None = None) -> None:
-        super().__init__(message)
-        self.correction = correction or message
 
 
 def _identifiers(text: str, field: str) -> list[str | int]:
@@ -64,20 +58,6 @@ def extract_constraints(text: str) -> QueryConstraints:
     )
 
 
-def _normal(value: str | int | None) -> str | int | None:
-    return re.sub(r"\s+", "", value).casefold() if isinstance(value, str) else value
-
-
-def _candidate_key(field: str, value: str | int) -> str | int:
-    normalized = _normal(value)
-    if field == "factory" and isinstance(normalized, str):
-        # The entity name may omit the field's own type suffix in running text.
-        name = normalized.removesuffix(_SCOPE[field])
-        if len(name) >= 2:
-            return name
-    return normalized
-
-
 def _value_mentioned_in_text(field: str, value: object, raw_text: str) -> bool:
     if field in ("table_no", "row_no"):
         return isinstance(value, int) and value in _identifiers(raw_text, field)
@@ -97,9 +77,6 @@ def _targets(
     name = _SCOPE[field]
     options = [o for o in (context or {}).get("options", []) if set(o["delta"]) == {field}]
     by_id = {o["id"]: o for o in options}
-    explicit = {o["id"] for o in options if _value_mentioned_in_text(field, o["label"], raw_text)}
-    if explicit and (change.op == "clear" or (change.op == "all" and explicit != set(by_id))):
-        raise PlanningError(f"请确认提到的{name}和查询范围是否一致。")
     if change.op == "clear":
         if not context or not context["query"].get("constraints", {}).get(field):
             raise PlanningError(f"请确认要解除的{name}限制。")
@@ -129,10 +106,6 @@ def _targets(
             value = option["delta"][field]
         if (value, option) not in selected:
             selected.append((value, option))
-    if explicit and change.op != "all":
-        selected_ids = {o["id"] if o else None for _, o in selected}
-        if not selected_ids <= explicit or (change.op == "exclude" and selected_ids != explicit):
-            raise PlanningError(f"选择的{name}与当前提问不一致，请确认。")
     if change.op in ("all", "exclude"):
         if any(o is None for _, o in selected):
             raise PlanningError(f"要排除的{name}不在当前候选中。")
@@ -171,10 +144,47 @@ def _check_rewrite(text: str, rows: list[dict], context: dict | None) -> None:
                     raise PlanningError(f"改写问题保留了冲突的{_SCOPE[field]}，请确认。")
 
 
+def _check_factory_pairs(raw_text: str, queries: list[Subquery], field: str) -> None:
+    """Validate explicit pairs in either order without assigning unrelated lists by position."""
+    planned = {
+        (_candidate_key("factory", q.constraints.factory), _normal(value))
+        for q in queries
+        if q.constraints.factory and (value := getattr(q.constraints, field))
+    }
+    names = {name for name, _ in planned}
+    if len(names) < 2:
+        return
+
+    def alternatives(labels: set[str]) -> str:
+        return "|".join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
+
+    # Only look for stage names already extracted by the model, never infer new stages.
+    values = (
+        _PATTERNS["table_no"]
+        if field == "table_no"
+        else f"({alternatives({value for _, value in planned})})"
+    )
+    tokens = re.findall(rf"({alternatives(names)})|{values}", _normal(raw_text))
+    if len(tokens) < 4 or len(tokens) % 2:
+        return
+    expected = set()
+    for left, right in zip(tokens[::2], tokens[1::2], strict=True):
+        if bool(left[0]) == bool(right[0]):
+            return
+        name = left[0] or right[0]
+        token = left[1] or right[1]
+        matched = _identifiers("表" + token, field) if field == "table_no" else [token]
+        expected.update((name, value) for value in matched)
+    named = {name for name, _ in expected}
+    if len(named) > 1 and expected != {pair for pair in planned if pair[0] in named}:
+        raise PlanningError(f"工厂与{_SCOPE[field]}的对应关系不一致，请逐项确认。")
+
+
 def resolve_plan(
     plan: QueryPlanResult, raw_text: str, contexts: list[dict], valid_kb_ids: set[str]
 ) -> list[Subquery]:
     queries = []
+    removed = {field: set() for field in _PATTERNS}
     lookup = {c["id"]: c for c in contexts}
     for item in plan.subqueries:
         ctx = lookup.get(item.base_query_id)
@@ -191,6 +201,17 @@ def resolve_plan(
         rows = [(base.constraints.model_dump() if base else {}, None)]
         for field, change in changes.items():
             targets = _targets(field, change, ctx, raw_text)
+            # Only identifiers actually removed from this scope can be absent from the plan.
+            if item.intent in RETRIEVAL_INTENTS and field in removed and ctx:
+                if change.op == "clear":
+                    removed[field].add(_normal(getattr(base.constraints, field)))
+                elif change.op == "exclude":
+                    kept = {value for value, _ in targets}
+                    removed[field].update(
+                        _normal(o["delta"][field])
+                        for o in ctx["options"]
+                        if field in o["delta"] and o["delta"][field] not in kept
+                    )
             if len(targets) > 1 and len(rows) > 1:
                 raise PlanningError("请分别说明每组条件的对应关系。")
             if len(queries) + len(rows) * len(targets) > MAX_TARGETS:
@@ -207,15 +228,6 @@ def resolve_plan(
                 target_field = ctx.get("field") or next(iter(ctx["options"][0]["delta"]))
                 if target_field not in changes and not getattr(base.constraints, target_field):
                     raise PlanningError(f"请确认要查询的{_SCOPE[target_field]}。")
-            if ctx and len(plan.subqueries) == 1:
-                for option in ctx["options"]:
-                    for field, label in option["delta"].items():
-                        if (
-                            field not in changes
-                            and _value_mentioned_in_text(field, label, raw_text)
-                            and label != getattr(base.constraints, field)
-                        ):
-                            raise PlanningError(f"未确认要切换的{_SCOPE[field]}，请确认。")
             # Excluded names in free text would also be sent to retrieval and verification.
             for field, change in changes.items():
                 if change.op == "exclude":
@@ -268,12 +280,10 @@ def resolve_plan(
         for field in _PATTERNS:
             requested = {_normal(v) for v in _identifiers(raw_text, field)}
             planned = {_normal(getattr(q.constraints, field)) for q in business}
-            if requested - planned and not any(
-                (op := getattr(item.constraints, field)) and op.op in ("exclude", "clear")
-                for item in plan.subqueries
-                if item.intent in RETRIEVAL_INTENTS
-            ):
+            if requested - planned - removed[field]:
                 raise PlanningError(f"查询遗漏了{_SCOPE[field]}，请确认。")
+        for field in ("table_no", "stage"):
+            _check_factory_pairs(raw_text, business, field)
     # Exclusion rewrites deliberately omit the field, even for a single remaining target.
     if len(queries) > 1 or any(
         change and change.op == "exclude"
@@ -288,4 +298,5 @@ def resolve_plan(
                 )
                 or q.text
             )
+    validate_evidence(plan, raw_text, contexts, queries)
     return queries

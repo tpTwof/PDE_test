@@ -216,3 +216,75 @@ def test_partial_exclusion_cannot_restore_excluded_candidates():
         "不查南区和北区", item({"factory": {"op": "exclude", "candidate_ids": ["a", "b"]}}), ctx=ctx
     )
     assert q.constraints.factory == "西区"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "南区查表4，北区查表8",
+        "南区查表4，表8查北区",
+        "表4查南区，表8查北区",
+        "南 区 的 表 4 和北区的表 8",
+    ],
+)
+def test_explicit_factory_table_pairs_must_match(question):
+    def pair(candidate, table):
+        return item(
+            {
+                "factory": {"op": "include", "candidate_ids": [candidate]},
+                "table_no": {"op": "include", "values": [table]},
+            }
+        )
+
+    with pytest.raises(PlanningError, match="工厂与表号"):
+        run(question, pair("a", 8), pair("b", 4))
+    with pytest.raises(PlanningError, match="工厂与表号"):
+        run(question, pair("a", 4), pair("b", 8), pair("a", 8))
+    first, second = run(question, pair("b", 8), pair("a", 4))
+    assert first.constraints.factory == "北区" and first.constraints.table_no == 8
+    assert second.constraints.factory == "南区" and second.constraints.table_no == 4
+
+
+@pytest.mark.parametrize("question", ["南区查申请，北区查审批", "申请查南区，北区查审批"])
+def test_explicit_factory_stage_pairs_must_match(question):
+    def pair(candidate, stage):
+        return item(
+            {
+                "factory": {"op": "include", "candidate_ids": [candidate]},
+                "stage": {"op": "include", "values": [stage]},
+            }
+        )
+
+    with pytest.raises(PlanningError, match="工厂与环节"):
+        run(question, pair("a", "审批"), pair("b", "申请"))
+    with pytest.raises(PlanningError, match="工厂与环节"):
+        run(question, pair("a", "申请"), pair("b", "审批"), pair("a", "审批"))
+    a, b = run(question, pair("a", "申请"), pair("b", "审批"))
+    assert a.constraints.factory == "南区" and a.constraints.stage == "申请"
+    assert b.constraints.factory == "北区" and b.constraints.stage == "审批"
+
+
+def test_clear_cannot_excuse_another_target_missing_table():
+    clear = item(
+        {"factory": {"op": "include", "candidate_ids": ["a"]}, "table_no": {"op": "clear"}}
+    )
+    other = {"factory": {"op": "include", "candidate_ids": ["b"]}}
+    question = "南区不限制表号，北区查表8"
+    with pytest.raises(PlanningError, match="遗漏了表号"):
+        run(question, clear, item(other))
+    first, second = run(
+        question, clear, item({**other, "table_no": {"op": "include", "values": [8]}})
+    )
+    assert first.constraints.table_no is None and second.constraints.table_no == 8
+
+
+def test_exclusion_only_excuses_removed_document():
+    ctx = context(selected=False)
+    ctx["field"] = "document_no"
+    for option, number in zip(ctx["options"], ["XX-2020-1", "XX-2020-2"], strict=True):
+        option.update(label=number, delta={"document_no": number})
+    excluded = item({"document_no": {"op": "exclude", "candidate_ids": ["a"]}})
+    with pytest.raises(PlanningError, match="遗漏了文件编号"):
+        run("排除XX-2020-1，另查XX-2020-3", excluded, ctx=ctx)
+    (q,) = run("排除XX-2020-1", excluded, ctx=ctx)
+    assert q.constraints.document_no == "XX-2020-2"
