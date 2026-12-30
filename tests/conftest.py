@@ -53,7 +53,7 @@ def client(server: TestClient) -> TestClient:
 def supported_facts(monkeypatch):
     from backend.chat.nodes import answer
 
-    async def supported(question, text, evidence, *, external_authorized):
+    async def supported(question, text, evidence, *, external_authorized, scoped=False):
         return "supported"
 
     monkeypatch.setattr(answer, "verify", supported)

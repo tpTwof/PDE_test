@@ -95,7 +95,7 @@ def test_verify_reset_replay(client, monkeypatch, results, expected, calls):
         await send(text)
         return schema(answerable=True, answer=text, cited_indices=[1 if results else 999])
 
-    async def verify(question, text, evidence, *, external_authorized):
+    async def verify(question, text, evidence, *, external_authorized, scoped=False):
         assert external_authorized
         assert len(evidence) == 1 and "错误草稿" not in evidence[0]
         return next(verdicts)

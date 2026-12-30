@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from backend.auth.schema import RequestContext
 from backend.chat import query_context
 from backend.chat.access import recheck_turn
+from backend.chat.plan_evidence import validate_named_factories
 from backend.chat.planning import (
     PlanningError,
     extract_constraints,
@@ -177,10 +178,16 @@ def _fallback_subquery(
 
 
 def _bind_document_bases(
-    queries: list[Subquery], ctx: RequestContext, catalog_ids: list[str]
+    queries: list[Subquery], ctx: RequestContext, catalog_ids: list[str], raw_text: str = ""
 ) -> None:
-    """Look up all document numbers against one reader-scoped snapshot."""
+    """Check names and document numbers against one reader-scoped snapshot."""
     docs = knowledge.list_visible_documents(ctx)
+    business = [q for q in queries if q.intent in RETRIEVAL_INTENTS]
+    if raw_text and business and not any(q.base_query_id for q in business):
+        bases = {k for q in business for k in (q.kb_ids or catalog_ids)}
+        validate_named_factories(raw_text, business, {d.factory for d in docs if d.kb_id in bases})
+    if not any(q.constraints.document_no for q in business):
+        return
     numbers: dict[str, set[str]] = {}
     titles = set()
     for doc in docs:
@@ -259,8 +266,14 @@ async def _plan_queries_with_llm(
                 plan = await structured(QueryPlanResult, instruction, payload)
             with timing.span("l2_parse"):
                 queries = resolve_plan(plan, raw_text, contexts, valid_kb_ids)
-                if any(q.constraints.document_no for q in queries):
-                    await asyncio.to_thread(_bind_document_bases, queries, ctx, all_kb_ids)
+                if any(
+                    q.constraints.document_no
+                    or (ctx is not None and q.intent in RETRIEVAL_INTENTS and not q.base_query_id)
+                    for q in queries
+                ):
+                    await asyncio.to_thread(
+                        _bind_document_bases, queries, ctx, all_kb_ids, raw_text
+                    )
             break
         except (
             ValueError,

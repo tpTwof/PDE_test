@@ -155,7 +155,7 @@ def test_fact_quality_denominators(monkeypatch):
 
     outcomes = iter(["contradicted", "supported", "unavailable"])
 
-    async def verify(*args, external_authorized):
+    async def verify(*args, external_authorized, scoped=False):
         assert not external_authorized
         return next(outcomes)
 

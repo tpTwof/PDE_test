@@ -172,3 +172,73 @@ def test_option_coverage_for_all_versions(monkeypatch, third):
     pending = answer.evaluate_evidence(state, runtime)["clarification_contexts"]
     assert pending[0]["complete"] == (third == "西区")
     assert len(pending[0]["options"]) == (3 if third == "西区" else 2)
+
+
+def test_sibling_comment_retried_even_when_verifier_accepts(monkeypatch):
+    ctx = SimpleNamespace(can_send_query_externally=True)
+    monkeypatch.setattr("backend.chat.evidence_scope.recheck_turn", lambda ctx: None)
+    monkeypatch.setattr(answer.knowledge, "verify_access", lambda *args: None)
+    queries = [
+        Subquery(
+            part_no=i,
+            text="配送时限",
+            intent="lookup",
+            kb_ids=["k"],
+            scope_label=stage,
+            constraints={"stage": stage},
+        )
+        for i, stage in enumerate(["收货", "发货"], 1)
+    ]
+    ref = EvidenceRef(evidence_id="row", version_id="v", revision=1)
+    doc = SimpleNamespace(title="配送", document_no="A", version="1", factory="北区")
+    ev = Evidence(
+        evidence_id="row",
+        version_id="v",
+        original="环节：收货，时限：一天",
+        location=EvidenceLocation(label="第一条"),
+    )
+    monkeypatch.setattr(answer.knowledge, "read_evidence", lambda *args: (doc, ev))
+    drafts = iter(["收货一天。没有发货资料。", "收货一天。"])
+
+    async def generate(*args):
+        return RagAnswerResult(answerable=True, answer=next(drafts), cited_indices=[1])
+
+    async def review(*args, **kwargs):
+        return "supported"
+
+    monkeypatch.setattr(answer, "structured", generate)
+    monkeypatch.setattr(answer, "verify", review)
+    state = {
+        "queries": queries,
+        "parts": [SimpleNamespace(part_no=2)],
+        "decisions": [SimpleNamespace(part_no=1, refs=[ref])],
+        "traces": [
+            AnswerPartTrace(part_no=1, intent="lookup", kb_ids=["k"], hits=[], elapsed_ms=0)
+        ],
+        "retrievals": {1: RetrievalResult(mode="exact", refs=[ref], evidence=[ev])},
+    }
+    result = asyncio.run(answer.generate_answer(state, SimpleNamespace(context=ctx)))
+    assert result["parts"][0].text == "收货一天。"
+    assert result["traces"][0].retry_count == 1
+
+
+def test_sibling_name_within_own_scope_or_evidence_is_allowed():
+    def query(factory, stage):
+        return Subquery(
+            text="办理时限",
+            intent="lookup",
+            kb_ids=["k"],
+            constraints={"factory": factory, "stage": stage},
+        )
+
+    q = query("申请中心工厂", "审批")
+    peers = [q, query("西区工厂", "申请")]
+    row = SimpleNamespace(original="审批时限为一天")
+    cited = [(None, SimpleNamespace(title="申请管理规范"), row)]
+    text = "申请中心工厂《申请管理规范》规定审批一天。"
+    assert not answer._mentions_other_target(q, peers, text, cited)
+    assert answer._mentions_other_target(q, peers, text + "申请没有资料。", cited)
+    row.original = "审批时限从申请之日起一天"
+    assert not answer._mentions_other_target(q, peers, "审批从申请之日起一天", cited)
+    nested = query("西区工厂", "审批复核")
+    assert answer._mentions_other_target(q, [q, nested], "审批复核无资料", cited)

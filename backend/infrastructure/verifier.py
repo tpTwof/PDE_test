@@ -44,6 +44,7 @@ async def verify(
     *,
     external_authorized: bool = False,
     correction: bool = False,
+    scoped: bool = False,
 ) -> str:
     role = model_role("verifier")
     if not role.enabled or not evidence:
@@ -61,6 +62,8 @@ async def verify(
         question = redact(question)
         evidence = [redact(text) for text in evidence]
     instruction = COMPACT_INSTRUCTION if settings.compact_verifier_prompt else INSTRUCTION
+    if scoped:
+        instruction += "仅核验本项范围。若回答评论其他目标或其资料是否存在，complete 必须为 false。保留本项有据的必要条件和例外。"
     if correction:
         instruction += "上次核验格式无效。请严格按上述结构输出，证据编号不得超出本次原文范围。"
     body = {

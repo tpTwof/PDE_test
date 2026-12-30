@@ -172,3 +172,66 @@ def test_document_title_is_corrected_without_broadening_unknown_numbers(monkeypa
     known, unknown = query(doc.document_no), query("DD-2026-2")
     intent._bind_document_bases([known, unknown], None, ["kb"])
     assert known.kb_ids == ["kb"] and unknown.kb_ids == []
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+@pytest.mark.parametrize("missing", ["second", "collapsed", "short"])
+def test_first_turn_missing_named_factory_is_replanned(monkeypatch, corrected, missing):
+    monkeypatch.setattr(intent, "recheck_turn", lambda ctx: None)
+    factories = ["南港工厂", "待定工厂"]
+    docs = [
+        SimpleNamespace(factory=f, kb_id="kb", title=f, document_no=f, topic="配送", kind="手册")
+        for f in factories
+    ]
+    monkeypatch.setattr(intent.knowledge, "list_visible_documents", lambda ctx: docs)
+
+    def plan(complete):
+        items = []
+        for i, stage in enumerate(["收货", "发货"]):
+            fields = {"stage": stage}
+            if not i or complete:
+                fields["factory"] = factories[i]
+            items.append(
+                {
+                    "base_query_id": None,
+                    "text": stage + "时限",
+                    "intent": "lookup",
+                    "kb_ids": ["kb"],
+                    "constraints": {k: {"op": "include", "values": [v]} for k, v in fields.items()},
+                }
+            )
+        if not complete and missing == "collapsed":
+            items = [dict(items[0], constraints={})]
+        elif not complete and missing == "short":
+            items[1]["constraints"]["factory"] = {"op": "include", "values": ["待定"]}
+        return QueryPlanResult(subqueries=items)
+
+    planner = AsyncMock(side_effect=[plan(False), plan(corrected)])
+    monkeypatch.setattr(intent, "structured", planner)
+    queries, _ = asyncio.run(
+        intent._plan_queries_with_llm(
+            "南港工厂收货和待定工厂发货的时限",
+            SimpleNamespace(),
+            CATALOG,
+            "",
+            [],
+            [
+                {
+                    "id": "old",
+                    "field": None,
+                    "prompt": None,
+                    "query": Subquery(text="其他", intent="lookup", kb_ids=["kb"]).model_dump(),
+                    "options": [],
+                    "status": "answered",
+                    "complete": True,
+                }
+            ]
+            if missing == "collapsed"
+            else [],
+        )
+    )
+    assert planner.await_count == 2
+    if corrected:
+        assert [q.constraints.factory for q in queries] == factories
+    else:
+        assert len(queries) == 1 and queries[0].plan_invalid

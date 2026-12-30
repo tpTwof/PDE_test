@@ -38,12 +38,15 @@ _BEFORE = re.compile(_NEGATIVE + r"$")
 _AFTER = re.compile(r"^(?:都|均)?(?:除外|以外|不要|不查|不看|不选|不算|排除)")
 
 
-def _mentions(text: str, field: str, labels: frozenset[str]) -> tuple[set[str], set[str]]:
+def _mentions(
+    text: str, field: str, labels: frozenset[str], *, exact: bool = False
+) -> tuple[set[str], set[str]]:
     """Return positive and negative candidate mentions without overlapping short names."""
     names = {}
     for label in labels:
         names[_normal(label)] = label
-        names[_candidate_key(field, label)] = label
+        if not exact:
+            names[_candidate_key(field, label)] = label
     if not names:
         return set(), set()
     pattern = "|".join(re.escape(k) for k in sorted(names, key=len, reverse=True) if k)
@@ -60,6 +63,24 @@ def _mentions(text: str, field: str, labels: frozenset[str]) -> tuple[set[str], 
         excluded = _BEFORE.search(left) or _AFTER.match(right)
         (negative if excluded else positive).update(names[m[0]] for m in group)
     return positive, negative
+
+
+def validate_named_factories(raw: str, queries: list[Subquery], factories: set[str]) -> None:
+    """Check explicit full names locally without exposing the reader's catalog to the planner."""
+    text = _normal(raw)
+    labels = frozenset(f for f in factories if f.strip() and _normal(f) in text)
+    if len(labels) < 2:
+        return
+    named, _ = _mentions(text, "factory", labels, exact=True)
+    planned = {q.constraints.factory for q in queries}
+    if len(named) > 1 and named - planned:
+        raise PlanningError(
+            "查询遗漏了明确指定的工厂，请确认各项对应的工厂。",
+            correction=(
+                f"原问题明确指定了{len(named)}个不同工厂。逐字复制每个工厂的完整原名到对应的"
+                " factory.values，即使名称看起来表示缺失，也禁止省略、改写或替换为 null。"
+            ),
+        )
 
 
 def _validate_stage(raw: str, query: Subquery, previous: dict) -> None:

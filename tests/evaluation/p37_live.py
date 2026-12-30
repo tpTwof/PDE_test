@@ -319,6 +319,36 @@ def run(root, *, multi_turn=False):
                 _, stage = ask("stage", question="那审批环节呢？", conversation_id=cid)
                 ok.append(_matches_answers([stage], targets, versions, {"synthetic-2": 7}, "审批"))
                 print("stage pass", ok[-1], flush=True)
+        if multi_turn:
+            for factory, days in (("未标工厂", 7), ("青松工厂", 6)):
+                _, parts = ask(
+                    "paired",
+                    multiple=True,
+                    question=f"轮休作业手册表3，青松工厂的申请和{factory}的审批分别需要几个工作日？",
+                )
+                expected = {("青松工厂", "申请"): (2, 3), (factory, "审批"): (3, days)}
+                by_no = {q.part_no: q.constraints for q in targets}
+                for part in parts:
+                    c = by_no.get(part.get("part_no"))
+                    if not c or c.table_no != 3 or (c.factory, c.stage) not in expected:
+                        continue
+                    row, duration = expected[c.factory, c.stage]
+                    citations = part.get("citations", [])
+                    if len(citations) != 1 or part.get("status") != "answered":
+                        continue
+                    ref = citations[0]
+                    loc = ref.get("location", {})
+                    text = part["text"]
+                    if (
+                        ref["version_id"] == versions[c.factory]
+                        and (loc.get("table_no"), loc.get("row_no")) == (3, row)
+                        and _duration(text, duration)
+                        and ("审批" if row == 2 else "申请") not in text
+                        and not any(name in text for name in versions if name != c.factory)
+                    ):
+                        del expected[c.factory, c.stage]
+                ok.append(len(parts) == len(targets) == 2 and not expected)
+                print("paired", factory, "pass", ok[-1], flush=True)
     print("schemas and repairs", dict(validations))
     print("first/total ms", samples)
     engine.dispose()

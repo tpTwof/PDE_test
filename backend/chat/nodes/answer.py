@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -34,7 +35,7 @@ from ..evidence_scope import (
     recheck_summary,
     reliable_excerpts,
 )
-from ..prompts.templates import MEMORY_SUMMARY, RAG_ANSWER, RAG_ANSWER_COMPACT
+from ..prompts.templates import MEMORY_SUMMARY, RAG_ANSWER, RAG_ANSWER_COMPACT, SCOPED_ANSWER
 from ..schema import (
     NON_RETRIEVAL_INTENTS,
     RETRIEVAL_INTENTS,
@@ -321,7 +322,28 @@ def _cited_items(reply, items):
 def _scoped_question(q: Subquery) -> str:
     if not q.scope_label:
         return q.text
-    return f"{q.text}\n本项已限定范围为 {q.scope_label}。仅回答本项，不推断其他范围的资料是否存在。"
+    return f"{q.text}\n本项范围：{q.scope_label}"
+
+
+def _mentions_other_target(q: Subquery, peers: list[Subquery], text: str, cited: list) -> bool:
+    """A sibling name may be a necessary condition when the cited text actually mentions it."""
+    own = {q.constraints.factory, q.constraints.stage, *(doc.title for _, doc, _ in cited)}
+    others = {
+        value
+        for field in ("factory", "stage")
+        if getattr(q.constraints, field)
+        for peer in peers
+        if (value := getattr(peer.constraints, field)) and value not in own
+    }
+    if not others:
+        return False
+    # Match the longest name first, e.g. when a stage also occurs in the factory name.
+    names = sorted(filter(None, own | others), key=len, reverse=True)
+    pattern = "|".join(map(re.escape, names))
+    return any(
+        name in others and not any(name in ev.original[:MAX_CONTEXT_CHARS] for _, _, ev in cited)
+        for name in re.findall(pattern, text)
+    )
 
 
 async def _review(ctx, q, reply, cited, scope, trace, *, correction=False):
@@ -343,6 +365,7 @@ async def _review(ctx, q, reply, cited, scope, trace, *, correction=False):
                         for _, doc, ev in cited
                     ],
                     external_authorized=scope.external,
+                    scoped=bool(q.scope_label),
                     **({"correction": True} if correction else {}),
                 )
     except TimeoutError:
@@ -361,13 +384,15 @@ def _transport_failure(exc):
     return "generation_unavailable"
 
 
-async def _synthesize(ctx, q, refs, result, trace):
+async def _synthesize(ctx, q, refs, result, trace, *, peers=None):
     number = q.part_no
     base = {"part_no": number, "mode": result.mode}
     reason = ""
     with timing.span("evidence_recheck"):
         scope = await asyncio.to_thread(authorize_scope, ctx, q, refs, result)
     instruction = RAG_ANSWER_COMPACT if settings.compact_answer_prompt else RAG_ANSWER
+    if q.scope_label:
+        instruction += SCOPED_ANSWER
     for attempt in (1, 2):
         timing.branch(number, attempt)
         cited = []
@@ -438,7 +463,10 @@ async def _synthesize(ctx, q, refs, result, trace):
                 reason = "citation_invalid"
             else:
                 await progress("verifying", "正在核验回答与原文的一致性", number, attempt)
-                verdict = await _review(ctx, q, reply, cited, scope, trace)
+                if peers and _mentions_other_target(q, peers, reply.answer, cited):
+                    verdict = trace.verification_status = "insufficient"
+                else:
+                    verdict = await _review(ctx, q, reply, cited, scope, trace)
                 if verdict == "invalid" and not trace.retry_count:
                     trace.retry_count = 1
                     await progress(
@@ -541,7 +569,12 @@ async def generate_answer(state: ChatState, runtime: Runtime[RequestContext]) ->
         timing.branch(n)
         async with timing.slot(slots, "turn_generate_wait"):
             return await _synthesize(
-                runtime.context, q, decisions[n].refs, state["retrievals"][n], traces[n]
+                runtime.context,
+                q,
+                decisions[n].refs,
+                state["retrievals"][n],
+                traces[n],
+                peers=state["queries"],
             )
 
     parts = await _parallel(generate(q) for q in state["queries"])
