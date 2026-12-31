@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import re
+import ssl
 from dataclasses import dataclass
 from threading import Lock
 
@@ -32,12 +34,21 @@ def redact(text: str) -> str:
     )
 
 
+def model_ssl_context(*, external: bool) -> ssl.SSLContext:
+    ctx = httpx.create_ssl_context(trust_env=external)
+    # An explicit CA bundle or directory defines the operator's entire trust policy.
+    if external and not (os.getenv("SSL_CERT_FILE") or os.getenv("SSL_CERT_DIR")):
+        ctx.load_default_certs()
+    return ctx
+
+
 def _get_client(*, api_key: SecretStr, model: str, base_url: str, timeout: float) -> ModelClient:
     key_str = api_key.get_secret_value()
     cache_key = (key_str, model, base_url, float(timeout))
     with _CLIENT_LOCK:
         client = _CLIENT_POOL.get(cache_key)
         if client is None:
+            external = valid_destination(base_url, True)
             api = AsyncOpenAI(
                 api_key=key_str,
                 base_url=base_url,
@@ -46,7 +57,8 @@ def _get_client(*, api_key: SecretStr, model: str, base_url: str, timeout: float
                 http_client=httpx.AsyncClient(
                     # External providers may require the deployment's HTTPS proxy.
                     # Never route private model traffic through that proxy.
-                    trust_env=valid_destination(base_url, True),
+                    trust_env=external,
+                    verify=model_ssl_context(external=external),
                     follow_redirects=False,
                     timeout=timeout,
                 ),
@@ -101,7 +113,7 @@ def _request(role: ModelRole, schema, instruction, payload):
 
 
 async def _call[T: BaseModel](role, schema: type[T], instruction: str, payload: str) -> T:
-    client, body = _request(role, schema, instruction, payload)
+    client, body = await asyncio.to_thread(_request, role, schema, instruction, payload)
     async with asyncio.timeout(role.timeout):
         result = await client.create(**body, stream=False)
     if (
@@ -160,7 +172,7 @@ def parse_model_json(schema: type[BaseModel], payload: str):
 async def stream_structured(schema, instruction, payload, on_text):
     """Stream only the answer field of a single, named tool call."""
     role = model_role("generation")
-    client, body = _request(role, schema, instruction, payload)
+    client, body = await asyncio.to_thread(_request, role, schema, instruction, payload)
     timing.mark("generate_request", model=role.model)
     stream = await client.create(**body, stream=True)
     chunks = 0

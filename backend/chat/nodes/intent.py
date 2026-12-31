@@ -289,7 +289,7 @@ async def _plan_queries_with_llm(
     ]
     with timing.span("l2_prepare"):
         mode = settings.query_plan_mode
-        instruction = plan_instruction(mode)
+        instruction = plan_instruction(mode, has_context=bool(contexts))
         payload = _build_plan_payload(raw_text, catalog, memory_summary, history_lines, contexts)
     unsafe_fallback = False
     for attempt in (1, 2):
@@ -352,9 +352,9 @@ async def _plan_queries_with_llm(
                 fields = "请检查字段 " + "、".join(paths) if paths else "请检查结构和字段层级"
                 if isinstance(exc, PlanningError):
                     fields = exc.correction
-                instruction += (
-                    f"\n输出结构错误，{fields}，保持问题含义并重新输出。{QUERY_PLAN_CONTRACT}"
-                )
+                if mode == "baseline":
+                    instruction += "\n" + QUERY_PLAN_CONTRACT
+                instruction += f"\n输出结构错误，{fields}，保持问题含义并重新输出。"
                 continue
         timing.mark("planning_fallback")
         if contexts or has_history or unsafe_fallback or internal_only:

@@ -103,7 +103,8 @@ async def verify(
     try:
         async with asyncio.timeout(role.timeout):
             if role.is_external:
-                api = _get_client(
+                api = await asyncio.to_thread(
+                    _get_client,
                     api_key=role.api_key,
                     model=role.model,
                     base_url=role.base_url,

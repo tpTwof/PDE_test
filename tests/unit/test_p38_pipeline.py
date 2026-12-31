@@ -41,6 +41,7 @@ def test_json_redaction_keeps_structure(monkeypatch):
 
 
 def test_invalid_plan_then_timeout_does_not_broaden(monkeypatch):
+    monkeypatch.setattr(settings, "query_plan_mode", "contract")
     invalid = QueryPlanResult.model_validate(
         {
             "subqueries": [
@@ -57,6 +58,10 @@ def test_invalid_plan_then_timeout_does_not_broaden(monkeypatch):
     monkeypatch.setattr(intent, "structured", planner)
     queries, _ = asyncio.run(intent._plan_queries_with_llm("采购表2", None, CATALOG, "", [], []))
     assert planner.await_count == 2 and queries[0].plan_invalid
+    for call in planner.await_args_list:
+        instruction = call.args[1]
+        assert "当前没有候选" in instruction
+        assert instruction.count(intent.QUERY_PLAN_CONTRACT) == 1
     assert "超时" in queries[0].clarify_prompt and not queries[0].kb_ids
     assert intent._fallback_subquery("采购表2、3", None, CATALOG)[0].plan_invalid
 
@@ -118,6 +123,8 @@ def test_local_planner_never_exports_protected_scope(monkeypatch, pending):
     )
 
     async def planner(schema, instruction, payload):
+        assert "当前没有候选" not in instruction
+        assert "追问已有完整候选" in instruction
         assert "button-" not in payload and item["id"] not in payload
         (c,) = json.loads(payload)["contexts"]
         assert c["complete"] and len(c["candidates"]) == 2

@@ -7,7 +7,7 @@ import httpx
 from openai import OpenAI
 
 from backend.core.config import settings, valid_destination
-from backend.infrastructure.llm import redact
+from backend.infrastructure.llm import model_ssl_context, redact
 
 BGE_ZH_QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 
@@ -90,7 +90,12 @@ class OpenAIEmbeddingProvider:
         ):
             raise RuntimeError("External embedding disabled")
         return OpenAI(
-            http_client=httpx.Client(trust_env=True, follow_redirects=False, timeout=self._timeout),
+            http_client=httpx.Client(
+                trust_env=True,
+                verify=model_ssl_context(external=True),
+                follow_redirects=False,
+                timeout=self._timeout,
+            ),
             api_key=self._api_key,
             base_url=self._base_url or "https://api.openai.com/v1",
             timeout=self._timeout,

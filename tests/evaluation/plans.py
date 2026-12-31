@@ -74,7 +74,7 @@ async def probe():
             query, CATALOG, "", [f"用户：{history}"] if history else [], contexts
         )
         for mode in modes[i % 3 :] + modes[: i % 3]:
-            instruction = plan_instruction(mode)
+            instruction = plan_instruction(mode, has_context=bool(contexts))
             start = perf_counter()
             result = {
                 "case": i + 1,
