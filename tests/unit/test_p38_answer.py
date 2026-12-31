@@ -1,13 +1,16 @@
 """Per-target fallback and independent clarification consumption."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from langchain_core.messages import HumanMessage
 
 from backend.chat.nodes import answer
 from backend.chat.schema import AnswerPartTrace, QueryConstraints, RagAnswerResult, Subquery
+from backend.infrastructure import verifier
 from backend.knowledge_base.schema import (
     Evidence,
     EvidenceLocation,
@@ -242,3 +245,54 @@ def test_sibling_name_within_own_scope_or_evidence_is_allowed():
     assert not answer._mentions_other_target(q, peers, "审批从申请之日起一天", cited)
     nested = query("西区工厂", "审批复核")
     assert answer._mentions_other_target(q, [q, nested], "审批复核无资料", cited)
+
+
+@pytest.mark.parametrize(
+    "text,original,blocked",
+    [
+        ("审批通过后发送给申请人。", "审批通过后发送给提出请求的员工。", False),
+        ("审批一天。通知申请人。", "审批一天，通知提出请求的员工。", False),
+        ("审批一天。申请没有资料。", "审批时限从申请之日起一天", True),
+        ("审批一天。北区工厂没有资料。", "审批一天", True),
+        ("审批一天。北区没有资料。", "审批一天", True),
+        ("审批一天。自申请之日起算。", "审批时限从申请之日起一天", False),
+        ("审批一天。自申请之日起算。", "环节：审批，时限：一天，开始日期：申请日", False),
+        ("审批一天。申请没有资料。", "环节：审批，时限：一天，开始日期：申请日", True),
+        ("审批一天。没有申请资料。", "环节：审批，时限：一天，开始日期：申请日", True),
+        ("审批一天。申请无资料。", "环节：审批，时限：一天，依据：申请资料", True),
+    ],
+)
+def test_scope_guard_distinguishes_separate_claims(text, original, blocked):
+    q = Subquery(text="时限", intent="lookup", kb_ids=["k"], constraints={"stage": "审批"})
+    peer = Subquery(
+        text="时限",
+        intent="lookup",
+        kb_ids=["k"],
+        constraints={"stage": "申请", "factory": "北区工厂"},
+    )
+    cited = [(None, SimpleNamespace(title="流程"), SimpleNamespace(original=original))]
+    assert answer._mentions_other_target(q, [q, peer], text, cited) is blocked
+    cited[0][1].factory = "北区工厂"
+    assert not answer._mentions_other_target(q, [q, peer], "北区办理时限为一天。", cited)
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [({"in_scope": True}, "supported"), ({"in_scope": False}, "insufficient"), ({}, "invalid")],
+)
+@pytest.mark.parametrize("compact", [True, False])
+def test_scoped_verification_requires_scope_verdict(monkeypatch, extra, expected, compact):
+    async def post(self, url, **kwargs):
+        assert "in_scope" in kwargs["json"]["messages"][0]["content"]
+        review = {
+            "complete": True,
+            "findings": [{"claim": "一天", "verdict": "supported", "evidence": [1]}],
+            **extra,
+        }
+        choice = {"finish_reason": "stop", "message": {"content": json.dumps(review)}}
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"choices": [choice]})
+
+    monkeypatch.setattr(verifier.settings, "verifier_model", "local")
+    monkeypatch.setattr(verifier.settings, "compact_verifier_prompt", compact)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    assert asyncio.run(verifier.verify("审批", "一天", ["一天"], scoped=True)) == expected

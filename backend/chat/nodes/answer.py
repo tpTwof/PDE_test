@@ -35,6 +35,7 @@ from ..evidence_scope import (
     recheck_summary,
     reliable_excerpts,
 )
+from ..plan_evidence import _candidate_key, _normal
 from ..prompts.templates import MEMORY_SUMMARY, RAG_ANSWER, RAG_ANSWER_COMPACT, SCOPED_ANSWER
 from ..schema import (
     NON_RETRIEVAL_INTENTS,
@@ -326,24 +327,48 @@ def _scoped_question(q: Subquery) -> str:
 
 
 def _mentions_other_target(q: Subquery, peers: list[Subquery], text: str, cited: list) -> bool:
-    """A sibling name may be a necessary condition when the cited text actually mentions it."""
-    own = {q.constraints.factory, q.constraints.stage, *(doc.title for _, doc, _ in cited)}
-    others = {
-        value
-        for field in ("factory", "stage")
-        if getattr(q.constraints, field)
-        for peer in peers
-        if (value := getattr(peer.constraints, field)) and value not in own
-    }
+    """Reject isolated sibling claims. Leave mixed sentences to the scoped verifier."""
+
+    def labels(query: Subquery) -> set[str]:
+        c = query.constraints
+        names = {_normal(c.stage), _normal(c.factory), _candidate_key("factory", c.factory)}
+        return {name for name in names if name}
+
+    own = labels(q)
+    for _, doc, _ in cited:
+        factory = getattr(doc, "factory", None)
+        own.update(
+            filter(None, (_normal(doc.title), _normal(factory), _candidate_key("factory", factory)))
+        )
+    others = {name for peer in peers for name in labels(peer)} - own
     if not others:
         return False
-    # Match the longest name first, e.g. when a stage also occurs in the factory name.
-    names = sorted(filter(None, own | others), key=len, reverse=True)
-    pattern = "|".join(map(re.escape, names))
-    return any(
-        name in others and not any(name in ev.original[:MAX_CONTEXT_CHARS] for _, _, ev in cited)
-        for name in re.findall(pattern, text)
-    )
+    names = re.compile("|".join(map(re.escape, sorted(own | others, key=len, reverse=True))))
+    sources = [_normal(ev.original[:MAX_CONTEXT_CHARS]) for _, _, ev in cited]
+    for sentence in re.split(r"[。！？!?；;\n]", text):
+        sentence = _normal(sentence)
+        matches = list(names.finditer(sentence))
+        if any(m[0] in own for m in matches):
+            continue
+        for m in matches:
+            # A cited condition must share context, not merely a target's name.
+            start, end = m.span()
+            # When the action leading into an embedded noun is itself grounded,
+            # leave the noun's meaning to the semantic scope check.
+            if start and end < len(sentence) and any(sentence[:start] in s for s in sources):
+                continue
+            phrases = []
+            if start:
+                phrases.append(sentence[start - 1 : end])
+            # A paraphrase can insert a linking character inside a compound.
+            # Leave this short alignment to the semantic verifier.
+            for char in sentence[end : end + (2 if start else 1)]:
+                if not char.isalnum():
+                    break
+                phrases.append(m[0] + char)
+            if not any(phrase in source for source in sources for phrase in phrases):
+                return True
+    return False
 
 
 async def _review(ctx, q, reply, cited, scope, trace, *, correction=False):

@@ -279,19 +279,25 @@ def run(root, *, multi_turn=False):
                     )
         _, social = ask("social", question="你能提供哪些帮助？")
         ok = [social["status"] == "direct_reply" and counts == {"RouterResult": 1}]
-        for case in ("click", "all", "exclude") if multi_turn else ("click", "type", "extra"):
+        selections = {
+            "all": "全部",
+            "exclude": "除了青松工厂，其他的都查一下",
+            "postfix": "青松工厂不用查",
+            "postfix_long": "青松工厂不需要查",
+        }
+        for case in ("click", *selections) if multi_turn else ("click", "type", "extra"):
             cid, part = ask("business", question="轮休作业手册表3的申请时限是多久？")
             ok.append(counts["RouterResult"] == 1 and counts["QueryPlanResult"] > 0)
             if "clarification" not in part:
                 ok.append(False)
                 continue
             c = part["clarification"]
-            if case in ("all", "exclude"):
+            if case in selections:
                 _, answers = ask(
                     case,
                     multiple=True,
                     conversation_id=cid,
-                    question="全部" if case == "all" else "除了青松工厂，其他的都查一下",
+                    question=selections[case],
                 )
                 expected = {"synthetic-2": 4}
                 if case == "all":
@@ -320,6 +326,24 @@ def run(root, *, multi_turn=False):
                 ok.append(_matches_answers([stage], targets, versions, {"synthetic-2": 7}, "审批"))
                 print("stage pass", ok[-1], flush=True)
         if multi_turn:
+            _, part = ask(
+                "initial_exclusion", question="排除青松工厂，只查未标工厂轮休作业手册表3的申请时限"
+            )
+            refs = part.get("citations", [])
+            ok.append(
+                len(targets) == 1
+                and targets[0].constraints.factory == second
+                and targets[0].constraints.stage == "申请"
+                and targets[0].constraints.table_no == 3
+                and part.get("status") == "answered"
+                and _duration(part["text"], 4)
+                and "青松工厂" not in part["text"]
+                and len(refs) == 1
+                and refs[0]["version_id"] == versions[second]
+                and refs[0]["location"]["table_no"] == 3
+                and refs[0]["location"]["row_no"] == 2
+            )
+            print("initial_exclusion pass", ok[-1], flush=True)
             for factory, days in (("未标工厂", 7), ("青松工厂", 6)):
                 _, parts = ask(
                     "paired",

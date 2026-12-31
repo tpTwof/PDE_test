@@ -240,6 +240,22 @@ def load_evidence(
         return DocumentVersion.model_validate(doc), Evidence.model_validate(row)
 
 
+def table_stages(version_ids: set[str], table_no: int) -> dict[str, set[str]]:
+    """Map process labels to their column headers in the authorized version snapshot."""
+    if not version_ids:
+        return {}
+    query = select(Fragment.original, Fragment.location).where(
+        Fragment.version_id.in_(version_ids), Fragment.table_no == table_no
+    )
+    with database() as db:
+        columns: dict[str, set[str]] = {}
+        for original, location in db.execute(query.execution_options(yield_per=100)):
+            cells = DocumentFragment(original=original, location=location).cells
+            if stage := cells.get("环节"):
+                columns.setdefault(stage, set()).update(cells)
+        return columns
+
+
 def find_fragments(
     ids: list[str], chapter: str | None, table_no: int | None, row_no: int | None, stage: str | None
 ) -> list[Evidence]:

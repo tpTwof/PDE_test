@@ -32,21 +32,29 @@ def _candidate_key(field: str, value: str | int) -> str | int:
 
 # Scope negation to an adjacent noun phrase, including coordinated names.
 # These guards only reject contradictions. They never choose a target.
-_NEGATIVE = r"(?:排除|剔除|去掉|除(?:了|去)?|(?:不|别|勿)(?:再|用|要|需要)?(?:查询|查|看|选|包括|含|算|要)?)"
+_ACTION = r"(?:查[询看]?|看|选择?)"
+# Imperative 别 needs a clause boundary or a preceding modifier. It may also
+# be the last character of an unrelated word immediately before the verb.
+_NEGATION = r"(?:不|勿|(?:^|\W|请|先|暂时|都|均|也|就)别)(?:再|用|要|需要)?"
+_OMIT = r"(?:排除|剔除|去掉)"
 _JOIN = re.compile(r"(?:、|和|与|及|以及|或)+")
-_BEFORE = re.compile(_NEGATIVE + r"$")
-_AFTER = re.compile(r"^(?:都|均)?(?:除外|以外|不要|不查|不看|不选|不算|排除)")
+_BEFORE = re.compile(rf"(?:{_OMIT}|除(?:了|去)?|{_NEGATION}(?:{_ACTION}|包括|含|算|要)?)$")
+# A negated action with its own object does not exclude the preceding target.
+_END = r"了?[吧啊呀]?(?=\W|$)"
+_AFTER = re.compile(
+    rf"^(?:都|均)?(?:先|暂时|就)?(?:[除以之]外|算了|不在{_ACTION}?范围"
+    rf"|(?:{_OMIT}|{_NEGATION}{_ACTION}|不(?:要|算|含|包括)){_END})"
+)
 
 
 def _mentions(
     text: str, field: str, labels: frozenset[str], *, exact: bool = False
 ) -> tuple[set[str], set[str]]:
     """Return positive and negative candidate mentions without overlapping short names."""
-    names = {}
-    for label in labels:
-        names[_normal(label)] = label
-        if not exact:
-            names[_candidate_key(field, label)] = label
+    names = {_normal(label): label for label in labels}
+    if not exact:
+        for label in labels:
+            names.setdefault(_candidate_key(field, label), label)
     if not names:
         return set(), set()
     pattern = "|".join(re.escape(k) for k in sorted(names, key=len, reverse=True) if k)
@@ -69,10 +77,16 @@ def validate_named_factories(raw: str, queries: list[Subquery], factories: set[s
     """Check explicit full names locally without exposing the reader's catalog to the planner."""
     text = _normal(raw)
     labels = frozenset(f for f in factories if f.strip() and _normal(f) in text)
-    if len(labels) < 2:
+    if not labels:
         return
-    named, _ = _mentions(text, "factory", labels, exact=True)
+    named, excluded = _mentions(text, "factory", labels, exact=True)
     planned = {q.constraints.factory for q in queries}
+    # Without a confirmed candidate set an exclusion cannot imply a complement.
+    if excluded and (not named or planned != named or planned & excluded):
+        raise PlanningError(
+            "请明确指定需要查询的工厂。",
+            correction="没有候选范围时，仅用 include 查询明确保留的工厂全名。若只有排除项，请澄清。",
+        )
     if len(named) > 1 and named - planned:
         raise PlanningError(
             "查询遗漏了明确指定的工厂，请确认各项对应的工厂。",

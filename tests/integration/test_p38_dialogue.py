@@ -12,8 +12,9 @@ from tests.mock_llm import mock_structured
 
 
 @pytest.mark.parametrize("switch_after_selection", [False, True])
+@pytest.mark.parametrize("omit_stage", [False, True])
 def test_resolve_candidate_set_across_checkpoints(
-    client, enable_mock_llm, monkeypatch, switch_after_selection
+    client, enable_mock_llm, monkeypatch, switch_after_selection, omit_stage
 ):
     monkeypatch.setattr(settings, "query_plan_mode", "contract")
     seen = []
@@ -23,7 +24,10 @@ def test_resolve_candidate_set_across_checkpoints(
         data = json.loads(payload)
         seen.append(data)
         if not data["contexts"]:
-            return await mock_structured(schema, instruction, payload)
+            plan = await mock_structured(schema, instruction, payload)
+            if omit_stage:
+                plan.subqueries[0].constraints.stage = None
+            return plan
         (base,) = data["contexts"]
         change = {"op": "all"}
         if switch_after_selection:

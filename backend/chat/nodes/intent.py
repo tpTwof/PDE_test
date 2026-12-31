@@ -13,9 +13,10 @@ from pydantic import ValidationError
 from backend.auth.schema import RequestContext
 from backend.chat import query_context
 from backend.chat.access import recheck_turn
-from backend.chat.plan_evidence import validate_named_factories
+from backend.chat.plan_evidence import _mentions, _normal, validate_named_factories
 from backend.chat.planning import (
     PlanningError,
+    complete_row_factories,
     extract_constraints,
     has_multiple_identifiers,
     resolve_plan,
@@ -25,8 +26,8 @@ from backend.core.config import model_role, settings
 from backend.core.schema import new_id
 from backend.infrastructure.llm import structured
 from backend.knowledge_base import service as knowledge
-from backend.knowledge_base.retrieval.search import matches_title
-from backend.knowledge_base.schema import EvidenceRef, KnowledgeBaseEntry
+from backend.knowledge_base.retrieval.search import matches_title, narrow_documents
+from backend.knowledge_base.schema import DocumentVersion, EvidenceRef, KnowledgeBaseEntry
 
 from ..events import progress
 from ..prompts.templates import QUERY_PLAN_CONTRACT, plan_instruction
@@ -177,6 +178,44 @@ def _fallback_subquery(
     ]
 
 
+def _complete_table_stage(query: Subquery, raw_text: str, docs: list[DocumentVersion]) -> None:
+    """Fill an omitted process only when it directly qualifies a known table column."""
+    c = query.constraints
+    if not c.table_no or c.stage or c.row_no:
+        return
+    docs = [
+        d
+        for d in narrow_documents(docs, query.text)
+        if (not c.factory or d.factory == c.factory)
+        and (not c.document_no or d.document_no == c.document_no)
+        and (not c.version or d.version == c.version)
+    ]
+    stages = knowledge.table_stages({d.version_id for d in docs}, c.table_no)
+    text = _normal(raw_text)
+    # Only mask document names. The topic may independently name a stage.
+    for title in sorted(
+        {d.topic + d.kind for d in docs if d.topic and d.kind}, key=len, reverse=True
+    ):
+        text = text.replace(_normal(title), " ")
+    labels = frozenset(v for v in stages if v in raw_text and len(v) <= 200)
+    named, negative = _mentions(text, "stage", labels, exact=True)
+    if not named or negative:
+        return
+    if len(named) == 1:
+        stage = next(iter(named))
+        if not any(
+            _normal(stage + gap + column) in text for column in stages[stage] for gap in ("", "的")
+        ):
+            return
+        if stage in query.text:
+            c.stage = stage
+            return
+    raise PlanningError(
+        "请确认表中要查询的环节。",
+        correction="逐项提取用户指定的流程环节到 stage，改写保留对应动作。",
+    )
+
+
 def _bind_document_bases(
     queries: list[Subquery], ctx: RequestContext, catalog_ids: list[str], raw_text: str = ""
 ) -> None:
@@ -185,7 +224,11 @@ def _bind_document_bases(
     business = [q for q in queries if q.intent in RETRIEVAL_INTENTS]
     if raw_text and business and not any(q.base_query_id for q in business):
         bases = {k for q in business for k in (q.kb_ids or catalog_ids)}
-        validate_named_factories(raw_text, business, {d.factory for d in docs if d.kb_id in bases})
+        factories = {d.factory for d in docs if d.kb_id in bases}
+        complete_row_factories(raw_text, business, factories)
+        validate_named_factories(raw_text, business, factories)
+        if len(business) == 1:
+            _complete_table_stage(business[0], raw_text, [d for d in docs if d.kb_id in bases])
     if not any(q.constraints.document_no for q in business):
         return
     numbers: dict[str, set[str]] = {}

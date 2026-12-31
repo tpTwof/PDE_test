@@ -52,6 +52,7 @@ __all__ = [
     "read_evidence",
     "retrieve_evidence",
     "select_bases",
+    "table_stages",
     "verify_access",
 ]
 
@@ -94,6 +95,7 @@ def verify_access(context: RequestContext, refs: list[EvidenceRef], purpose: Acc
     repository.verify_refs(context, refs, purpose)
 
 
+table_stages = repository.table_stages
 allowed_groups = repository.allowed_groups
 citation_metadata = repository.citation_metadata
 

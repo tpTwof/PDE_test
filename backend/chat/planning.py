@@ -1,5 +1,6 @@
 """Resolve a model plan exclusively against the server's authorized context snapshot."""
 
+import itertools
 import re
 
 from backend.chat.schema import (
@@ -12,7 +13,14 @@ from backend.chat.schema import (
 )
 from backend.knowledge_base.schema import EvidenceRef
 
-from .plan_evidence import PlanningError, _candidate_key, _normal, validate_evidence
+from .plan_evidence import (
+    _JOIN,
+    PlanningError,
+    _candidate_key,
+    _mentions,
+    _normal,
+    validate_evidence,
+)
 
 MAX_TARGETS = 8
 _SCOPE = {
@@ -81,6 +89,14 @@ def _targets(
         if not context or not context["query"].get("constraints", {}).get(field):
             raise PlanningError(f"请确认要解除的{name}限制。")
         return [(None, None)]
+    if not context and change.op == "exclude":
+        raise PlanningError(
+            f"请明确指定需要查询的{name}。",
+            correction=(
+                f"新问题没有完整候选。若用户明确指定保留的{name}，只用 include 和完整原名，"
+                "改写中只保留查询目标。只有排除项时请用 unclear。"
+            ),
+        )
     if change.op in ("all", "exclude") and not (options and context.get("complete")):
         raise PlanningError(f"{name}候选范围不完整，请明确指定。")
     selected = []
@@ -144,40 +160,176 @@ def _check_rewrite(text: str, rows: list[dict], context: dict | None) -> None:
                     raise PlanningError(f"改写问题保留了冲突的{_SCOPE[field]}，请确认。")
 
 
+def _alternatives(labels: set[str]) -> str:
+    return "|".join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
+
+
+def _only_connectors(text: str) -> bool:
+    """Ignore independently checked identifiers between coordinated targets."""
+    for pattern in _PATTERNS.values():
+        text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+    return not _JOIN.sub("", text).strip(",;。；")
+
+
 def _check_factory_pairs(raw_text: str, queries: list[Subquery], field: str) -> None:
-    """Validate explicit pairs in either order without assigning unrelated lists by position."""
+    """Check pairings against source order, independently of model output order."""
+    names = {_normal(q.constraints.factory) for q in queries if q.constraints.factory}
     planned = {
-        (_candidate_key("factory", q.constraints.factory), _normal(value))
+        (_normal(q.constraints.factory), _normal(value))
         for q in queries
         if q.constraints.factory and (value := getattr(q.constraints, field))
     }
-    names = {name for name, _ in planned}
-    if len(names) < 2:
+    if len(names) < 2 or not planned:
         return
 
-    def alternatives(labels: set[str]) -> str:
-        return "|".join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
-
-    # Only look for stage names already extracted by the model, never infer new stages.
+    # Consume the full name before considering a short form, so the suffix
+    # cannot be mistaken for an extra qualifier between adjacent factories.
+    aliases = {name: name for name in names}
+    for name in names:
+        aliases.setdefault(_candidate_key("factory", name), name)
     values = (
-        _PATTERNS["table_no"]
-        if field == "table_no"
-        else f"({alternatives({value for _, value in planned})})"
+        f"({_alternatives({value for _, value in planned})})"
+        if field == "stage"
+        else _PATTERNS[field]
     )
-    tokens = re.findall(rf"({alternatives(names)})|{values}", _normal(raw_text))
-    if len(tokens) < 4 or len(tokens) % 2:
+    raw = _normal(raw_text)
+    matches = list(re.finditer(rf"({_alternatives(set(aliases))})|{values}", raw))
+    factories = [aliases[m[1]] for m in matches if m[1]]
+    if len(set(factories)) < 2:
         return
-    expected = set()
-    for left, right in zip(tokens[::2], tokens[1::2], strict=True):
-        if bool(left[0]) == bool(right[0]):
+
+    tokens = []
+    for m in matches:
+        if m[1]:
+            tokens.append((aliases[m[1]], None))
+        elif field == "stage":
+            tokens.append((None, m[2]))
+        else:
+            tokens.extend((None, n) for n in _identifiers(m[0], field))
+
+    error = PlanningError(f"工厂与{_SCOPE[field]}的对应关系不一致，请逐项确认。")
+    ordered_lists = bool(re.search(r"分别|依次|逐一", raw))
+    qualifiers = [value for _, value in tokens if value is not None]
+    if len(qualifiers) == 1:
+        # Qualifiers outside a coordinated list apply to each member.
+        # Strip structural identifiers independently verified in another pass.
+        name_spans = [m for m in matches if m[1]]
+        coordinated = all(
+            _only_connectors(raw[a.end() : b.start()]) for a, b in itertools.pairwise(name_spans)
+        )
+        if coordinated and any((name, qualifiers[0]) not in planned for name in factories):
+            raise error
+        if field == "stage":
+            stage = next(m for m in matches if not m[1])
+            # A missing process cannot be recovered by copying a neighbour's
+            # action unless the second clause explicitly refers back to it.
+            if not coordinated:
+                tail = raw[name_spans[-1].end() :]
+                if len(planned) < len(set(factories)) or not re.search(
+                    r"同一|相同|一样|一致|亦然|同上", tail
+                ):
+                    raise error
+            elif ordered_lists:
+                # A second coordinated action absent from the plan is unknown.
+                before, after = raw[: stage.start()], raw[stage.end() :]
+                if _JOIN.match(after) or any(
+                    m.end() == len(before) for m in _JOIN.finditer(before)
+                ):
+                    raise error
+        return
+    if len(tokens) < 4:
+        return
+
+    # Parallel lists can put either dimension first. Numeric lists have
+    # already been expanded, including a single shared row/table suffix.
+    split = len(factories)
+    if (
+        split == len(qualifiers)
+        and len(set(qualifiers)) == split
+        and (all(n for n, _ in tokens[:split]) or all(n for n, _ in tokens[split:]))
+    ):
+        if not ordered_lists and re.search(r"都|均|每个|每家", raw):
+            expected = {(name, value) for name in factories for value in qualifiers}
+        else:
+            expected = set(zip(factories, qualifiers, strict=True))
+            error = PlanningError(
+                str(error),
+                correction=f"两个等长列表按原文顺序一一配对，每个子问只填一个工厂和一个{_SCOPE[field]}，禁止交叉展开。",
+            )
+    elif not len(tokens) % 2 and all(
+        bool(left[0]) != bool(right[0]) for left, right in zip(tokens[::2], tokens[1::2])
+    ):
+        expected = {
+            (a or b, x or y) for (a, x), (b, y) in zip(tokens[::2], tokens[1::2], strict=True)
+        }
+    else:
+        if bool(tokens[0][0]) == bool(tokens[-1][0]):
             return
-        name = left[0] or right[0]
-        token = left[1] or right[1]
-        matched = _identifiers("表" + token, field) if field == "table_no" else [token]
-        expected.update((name, value) for value in matched)
-    named = {name for name, _ in expected}
-    if len(named) > 1 and expected != {pair for pair in planned if pair[0] in named}:
-        raise PlanningError(f"工厂与{_SCOPE[field]}的对应关系不一致，请逐项确认。")
+        ordered = tokens if tokens[0][0] else reversed(tokens)
+        expected = set()
+        owner = None
+        for name, value in ordered:
+            if name:
+                owner = name
+            else:
+                expected.add((owner, value))
+        if {n for n, _ in expected} != set(factories):
+            return
+    if expected != {pair for pair in planned if pair[0] in factories}:
+        raise error
+
+
+def _validate_pairs(raw_text: str, queries: list[Subquery]) -> None:
+    for field in ("table_no", "row_no", "stage"):
+        _check_factory_pairs(raw_text, queries, field)
+
+
+def _scope_label(q: Subquery) -> str:
+    return (
+        "、".join(
+            f"{_SCOPE[k]} {v}" for k, v in q.constraints.model_dump(exclude_none=True).items()
+        )
+        or q.text
+    )
+
+
+def complete_row_factories(raw: str, queries: list[Subquery], factories: set[str]) -> None:
+    """Restore only explicit, bijective full-name/row pairs in one independent table."""
+    if len(queries) < 2 or all(q.constraints.factory for q in queries):
+        return
+    tables = {q.constraints.table_no for q in queries}
+    rows = {q.constraints.row_no for q in queries}
+    if None in tables or len(tables) != 1 or None in rows or len(rows) != len(queries):
+        return
+    text = _normal(raw)
+    labels = frozenset(f for f in factories if f.strip() and f in raw)
+    named, excluded = _mentions(text, "factory", labels, exact=True)
+    if excluded or len(named) != len(queries):
+        return
+    owners = {}
+    for name in named:
+        label = _normal(name)
+        if text.count(label) != 1:
+            return
+        match = re.match(_PATTERNS["row_no"], text.partition(label)[2])
+        if not match:
+            return
+        numbers = _identifiers(match[0], "row_no")
+        if len(numbers) != 1:
+            return
+        owners[numbers[0]] = name
+    if owners.keys() != rows:
+        return
+    for q in queries:
+        owner = owners[q.constraints.row_no]
+        if q.constraints.factory and q.constraints.factory != owner:
+            raise PlanningError("工厂与行号的对应关系不一致，请逐项确认。")
+        mentioned, excluded = _mentions(_normal(q.text), "factory", labels)
+        if mentioned - {owner} or excluded:
+            raise PlanningError("改写问题中的工厂与行号不一致，请确认。")
+        q.constraints.factory = owner
+        q.scope_label = _scope_label(q)
+    _validate_pairs(raw, queries)
 
 
 def resolve_plan(
@@ -282,8 +434,7 @@ def resolve_plan(
             planned = {_normal(getattr(q.constraints, field)) for q in business}
             if requested - planned - removed[field]:
                 raise PlanningError(f"查询遗漏了{_SCOPE[field]}，请确认。")
-        for field in ("table_no", "stage"):
-            _check_factory_pairs(raw_text, business, field)
+        _validate_pairs(raw_text, business)
     # Exclusion rewrites deliberately omit the field, even for a single remaining target.
     if len(queries) > 1 or any(
         change and change.op == "exclude"
@@ -291,12 +442,6 @@ def resolve_plan(
         for _, change in item.constraints
     ):
         for q in queries:
-            q.scope_label = (
-                "、".join(
-                    f"{_SCOPE[k]} {v}"
-                    for k, v in q.constraints.model_dump(exclude_none=True).items()
-                )
-                or q.text
-            )
+            q.scope_label = _scope_label(q)
     validate_evidence(plan, raw_text, contexts, queries)
     return queries
